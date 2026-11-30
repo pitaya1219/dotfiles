@@ -92,7 +92,7 @@ let
 
       programs.browse.enable = true;
 
-      # The litert-lm serve on this machine is the only endpoint here — this
+      # The llama-server on this machine is the only endpoint here — this
       # is a corporate laptop, so nothing leaves it. It is started by
       # ./r-shibuya/local-llm.nix; pi and shellm below both talk to it.
       programs.pi = {
@@ -100,26 +100,16 @@ let
         default = "local";
         local = {
           enable = true;
-          model = "gemma-4-e4b-gpu";
-          # max_num_tokens in ./r-shibuya/local-llm.nix.
-          contextWindow = 32768;
-          # Nothing about litert-lm serve can be auto-detected from a
-          # localhost URL. It reads max_completion_tokens and ignores
-          # max_tokens, and maps reasoning_effort onto Gemma's thinking.
-          extraProvider.compat = {
-            maxTokensField = "max_completion_tokens";
-            supportsDeveloperRole = false;
-            supportsReasoningEffort = true;
-            thinkingFormat = "openai";
-          };
+          model = "gemma-4-e4b";
+          # --ctx-size in ./r-shibuya/local-llm.nix.
+          contextWindow = 131072;
+          extraProvider.compat.supportsReasoningEffort = true;
           extraModel = {
             reasoning = true;
-            # serve's only effort that turns thinking off; an unmapped `off`
+            # The effort that turns Gemma's thinking off; an unmapped `off`
             # sends nothing, and Gemma then reasons.
             thinkingLevelMap.off = "none";
-            # Gemma's recommended sampling. serve takes sampling only from
-            # the request body -- config.json's temperature/top_p/top_k reach
-            # `litert-lm run` alone.
+            # Gemma's recommended sampling.
             samplingParams = {
               temperature = 1.0;
               top_p = 0.95;
@@ -131,7 +121,7 @@ let
 
       programs.shellm = {
         enable = true;
-        local.model = "gemma-4-e4b-gpu";
+        local.model = "gemma-4-e4b";
         reasoningEffort = "none";
         timeout = 30;
       };

@@ -196,7 +196,7 @@ profile, wired to the same endpoints as shellm:
 
 | Profile | Providers | Default |
 |---------|-----------|---------|
-| r-shibuya | `local` — litert-lm serve on `localhost:11434` | local |
+| r-shibuya | llama-server on `localhost:11434` | local |
 | droid | `local` — the phone's server through shellm's forward, `pitaya` | local |
 | lepetitprince, aviateur, rose | `pitaya` — `ai.pitaya.f5.si` | pitaya |
 
@@ -236,7 +236,7 @@ in a session:
 
 | Profile | `endpoint` | Model |
 |---------|------------|-------|
-| r-shibuya | `local` — litert-lm serve on `localhost:11434` | `gemma-4-e4b-gpu` |
+| r-shibuya | `local` — llama-server on `localhost:11434` | `gemma-4-e4b` |
 | droid | `local` — llama-server on `localhost:11434` | `gemma-4-e2b` |
 | lepetitprince, aviateur, rose | `pitaya` — `ai.pitaya.f5.si` | `Qwen3.5-0.8B-UD-Q4_K_XL` |
 

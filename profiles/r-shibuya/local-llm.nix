@@ -1,7 +1,7 @@
 { config, pkgs, lib, ... }:
 
 let
-  # Two local servers because one model cannot do both jobs. Editor completion
+  # Two llama-servers because one model cannot do both jobs. Editor completion
   # goes through llama-server's /infill, which needs the GGUF to declare
   # fim_pre / fim_suf / fim_mid token ids; gemma-4-E4B-it is a general chat
   # model and carries none, so /infill answers 501 "Infill is not supported by
@@ -9,49 +9,9 @@ let
   # below unloads one agent before loading the other, and only the chat one
   # comes up at login -- it is what pi, shellm and llama.vim's instruction
   # feature talk to.
-  litert-lm = pkgs.callPackage ./litert-lm.nix { };
-
-  # The model id clients send and /v1/models reports: litert-lm serves its
-  # registry under the names models were imported as.
-  chatModel = "gemma-4-e4b-gpu";
-
-  litertConfig = pkgs.writeText "litert-lm-config.json" (builtins.toJSON {
-    models.${chatModel} = {
-      # Only with a -gpu file like the one below. The plain .litertlm runs on
-      # gpu too, but duplicates and drops tokens there ("TheThe", `herdr`
-      # sent as `dr`): E2B's botched 4 of 6 tool calls that cpu got right,
-      # its -gpu file 0. The -gpu files ship no drafter, so
-      # speculative_decoding has nothing to act on.
-      backend = "gpu";
-
-      # `litert-lm describe` reports 8192 for this file, but serve allocates
-      # and accepts whatever this says; 32k prompts were checked, and E4B
-      # still followed instructions there where E2B stopped past 16k. The KV cache
-      # is allocated for the whole window when the engine loads.
-      max_num_tokens = 32768;
-    };
-  });
-
-  # `serve` only answers for models already in ~/.litert-lm/models, so the
-  # first start pulls the weights before it listens -- like `-hf` below,
-  # nothing multi-GB passes through the Nix store. Until the download ends
-  # the port is closed; `tail -f` the log.
-  litert-serve = pkgs.writeShellApplication {
-    name = "litert-lm-serve";
-    runtimeInputs = [ litert-lm ];
-    text = ''
-      if [ ! -f "$HOME/.litert-lm/models/${chatModel}/model.litertlm" ]; then
-        litert-lm import \
-          --from-huggingface-repo litert-community/gemma-4-E4B-it-litert-lm \
-          gemma-4-E4B-it-gpu.litertlm ${chatModel}
-      fi
-      exec litert-lm serve --config ${litertConfig} "$@"
-    '';
-  };
-
   chat = {
-    label = "dev.litert-lm.server";
-    logName = "litert-lm-server";
+    label = "cpp.llama.server";
+    logName = "llama-server";
 
     # Ollama's port. Nothing here speaks the Ollama protocol, but koi already
     # serves its llama-server on 11434 (homelab's llama_model_server_port), so
@@ -60,11 +20,38 @@ let
     # — whichever binds first wins and the other exits.
     port = 11434;
 
-    # litert-lm serve has no /health.
-    readyPath = "/v1/models";
+    readyPath = "/health";
 
-    program = [ "${litert-serve}/bin/litert-lm-serve" ];
-    args = [ ];
+    args = [
+      # 3.22GB. -hf also finds the repo-root mtp-gemma-4-E4B-it.gguf, the QAT
+      # drafter at Q4_0 (60MB), which --spec-type below needs; a quant whose
+      # repo has no root mtp- file needs --model-draft instead.
+      "-hf" "unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q2_K_XL"
+
+      # Measured with this file at 131072 ctx: code went from 26 tok/s to 39-42
+      # (36% of drafts accepted), Japanese prose dropped from 25 to 14-15
+      # (about 20%). A draft length of 2 was no better on either.
+      "--spec-type" "draft-mtp"
+      "--spec-draft-n-max" "4"
+
+      # -hf otherwise pulls mmproj-BF16 too, about 1GB resident for image
+      # input that nothing on this profile sends.
+      "--no-mmproj"
+
+      # The name /v1/models reports, and so the one pi, shellm and llama.vim
+      # send. Pinned because the default is the GGUF's own general.name, which
+      # changes with the quant.
+      "--alias" "gemma-4-e4b"
+
+      # Gemma 4 E4B's own maximum. Its sliding_window of 512 and the layers
+      # that share another's KV leave the whole server at about 2.4GB here.
+      "--ctx-size" "131072"
+
+      # unsloth ships chat-template fixes inside the GGUF, and their README is
+      # explicit that llama.cpp only picks them up under --jinja. Tool calling
+      # rides on the same template, which an agent needs.
+      "--jinja"
+    ];
   };
 
   fim = {
@@ -75,8 +62,6 @@ let
     port = 8012;
 
     readyPath = "/health";
-
-    program = [ "${pkgs.llama-cpp}/bin/llama-server" "--n-gpu-layers" "999" ];
 
     args = [
       # llama.cpp's preset for editor completion. It pulls
@@ -101,13 +86,15 @@ let
   # `-hf` pulls weights into LLAMA_CACHE on first start, so nothing here copies
   # multi-GB files through the Nix store or an activation script. A first run
   # therefore serves nothing until the download finishes; `tail -f` the log.
-  mkAgent = { label, logName, port, program, args, runAtLoad, keepAlive, ... }: {
+  mkAgent = { label, logName, port, args, runAtLoad, keepAlive, ... }: {
     enable = true;
     config = {
       Label = label;
-      ProgramArguments = program ++ [
+      ProgramArguments = [
+        "${pkgs.llama-cpp}/bin/llama-server"
         "--host" "127.0.0.1"
         "--port" (toString port)
+        "--n-gpu-layers" "999"
       ] ++ args;
       EnvironmentVariables = {
         HOME = config.home.homeDirectory;
@@ -133,15 +120,15 @@ let
       export CHAT_LABEL CHAT_READY_URL FIM_LABEL FIM_READY_URL
     '' + builtins.readFile ../../tools/llama-use/llama-use.sh;
     meta = {
-      description = "Load exactly one of the local model servers and wait for it to answer";
+      description = "Load exactly one of the local llama-servers and wait for it to answer";
       mainProgram = "llama-use";
     };
   };
 in
 {
-  home.packages = [ pkgs.llama-cpp litert-lm llama-use ];
+  home.packages = [ pkgs.llama-cpp llama-use ];
 
-  launchd.agents.litert-lm-server = mkAgent (chat // {
+  launchd.agents.llama-server = mkAgent (chat // {
     runAtLoad = true;
     keepAlive = true;
   });

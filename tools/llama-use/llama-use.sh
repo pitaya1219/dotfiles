@@ -45,8 +45,6 @@ launchctl kickstart "$domain/$start_label"
 # weights short of a server that can answer. Callers -- the neovim keymaps in
 # particular -- want the endpoint, not the process, so block until the ready
 # URL answers. A cold model takes tens of seconds; a first-ever run has to
-# download it. litert-lm serve loads its engine on the first request rather
-# than at startup, so for chat this only means "listening": the first
-# completion after a switch still pays the load.
+# download it.
 curl -sf -o /dev/null --retry 600 --retry-delay 1 --retry-all-errors \
   --retry-connrefused "$start_url"
