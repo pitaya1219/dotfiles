@@ -43,9 +43,11 @@ let
       # changes with the quant.
       "--alias" "gemma-4-e4b"
 
-      # Gemma 4 E4B's own maximum. Its sliding_window of 512 and the layers
-      # that share another's KV leave the whole server at about 2.4GB here.
-      "--ctx-size" "131072"
+      # Half of Gemma 4 E4B's 131072. The server sits at about 1.4GB idle and
+      # 1.7GB with 60k tokens in context; the full window costs another 1GB
+      # up front, and prefill at 135-270 tok/s makes a cold 60k prompt take
+      # about five minutes already.
+      "--ctx-size" "65536"
 
       # unsloth ships chat-template fixes inside the GGUF, and their README is
       # explicit that llama.cpp only picks them up under --jinja. Tool calling

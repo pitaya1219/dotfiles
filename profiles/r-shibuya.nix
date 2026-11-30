@@ -102,7 +102,7 @@ let
           enable = true;
           model = "gemma-4-e4b";
           # --ctx-size in ./r-shibuya/local-llm.nix.
-          contextWindow = 131072;
+          contextWindow = 65536;
           extraProvider.compat.supportsReasoningEffort = true;
           extraModel = {
             reasoning = true;
