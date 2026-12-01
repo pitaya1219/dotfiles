@@ -52,6 +52,24 @@ let
       };
     };
 
+  mcpServers = lib.optionalAttrs cfg.webSearch.enable {
+    web = {
+      command = lib.getExe pkgs.mcp-searxng;
+      env = {
+        SEARXNG_URL = cfg.webSearch.searxngUrl;
+        SEARXNG_LITE_TOOLS = "true";
+        SEARXNG_MAX_RESULTS = "8";
+        SEARXNG_MAX_RESULT_CHARS = "500";
+        URL_READ_MAX_CHARS = "12000";
+      };
+      exposure = "hidden";
+      toolExposure = {
+        searxng_web_search = "direct";
+        web_url_read = "direct";
+      };
+    };
+  };
+
   defaultProvider = providers.${cfg.default} or null;
 in
 {
@@ -59,8 +77,9 @@ in
     enable = lib.mkEnableOption ''
       the pi coding agent, wired to the endpoints below.
 
-      models.json and settings.json are merged into rather than linked, so
-      what pi writes there itself (/model, /settings) survives a switch
+      models.json, mcp.json and settings.json are merged into rather than
+      linked, so what pi writes there itself (/model, /mcp, /settings)
+      survives a switch
     '';
 
     default = lib.mkOption {
@@ -108,6 +127,15 @@ in
           Merged over the model entry in models.json: `reasoning`,
           `thinkingLevelMap`, `samplingParams` and the like.
         '';
+      };
+    };
+
+    webSearch = {
+      enable = lib.mkEnableOption "web search and page reading, through a SearXNG instance";
+
+      searxngUrl = lib.mkOption {
+        type = lib.types.str;
+        example = "http://127.0.0.1:18888";
       };
     };
 
@@ -168,6 +196,12 @@ in
       format = "json";
       target = "${agentDir}/models.json";
       generated = "${json "pi-models.json" { inherit providers; }}";
+    };
+
+    home.activation.installPiMcp = mergedConfig.activation {
+      format = "json";
+      target = "${agentDir}/mcp.json";
+      generated = "${json "pi-mcp.json" { inherit mcpServers; }}";
     };
 
     home.activation.installPiSettings = mergedConfig.activation {
