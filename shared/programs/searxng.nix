@@ -5,6 +5,8 @@ let
 
   settings = pkgs.writeText "searxng-settings.yml" (builtins.toJSON {
     use_default_settings.engines.keep_only = cfg.engines;
+    # Some engines ship disabled or inactive, and keep_only leaves them so.
+    engines = map (name: { inherit name; inactive = false; disabled = false; }) cfg.engines;
     general.enable_metrics = false;
     search = {
       # JSON is off by default and is what mcp-searxng asks for.
@@ -59,8 +61,9 @@ in
 
     engines = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      # Not brave: its ads come back as results with no host in the URL.
-      default = [ "duckduckgo" "google cse" "github" "stackoverflow" ];
+      # Not brave: it cloaks result URLs, which come back with no host
+      # (searxng/searxng#6967).
+      default = [ "duckduckgo" "google cse" "mojeek" "github" "stackoverflow" ];
       description = "The engines queries may be sent to, by SearXNG's names.";
     };
 
