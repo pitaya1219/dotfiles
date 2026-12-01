@@ -3,7 +3,7 @@
 let
   # llama.vim builds its instruction requests as fixed dicts with no hook for
   # extra fields, and llama#inst_send cannot be redefined from a config file
-  # because it reaches into that script's own s: state. Gemma 4 reasons unless
+  # because it reaches into that script's own s: state. Spark reasons unless
   # the request says otherwise, and the only server-side lever, --reasoning
   # off, is global and cannot be overridden by a request asking for thinking
   # back — hermes would pay for neovim's latency. So the plugin carries a

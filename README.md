@@ -236,7 +236,7 @@ in a session:
 
 | Profile | `endpoint` | Model |
 |---------|------------|-------|
-| r-shibuya | `local` — llama-server on `localhost:11434` | `gemma-4-e4b` |
+| r-shibuya | `local` — llama-server on `localhost:11434` | `spark-x2.6-4b` |
 | droid | `local` — llama-server on `localhost:11434` | `gemma-4-e2b` |
 | lepetitprince, aviateur, rose | `pitaya` — `ai.pitaya.f5.si` | `Qwen3.5-0.8B-UD-Q4_K_XL` |
 

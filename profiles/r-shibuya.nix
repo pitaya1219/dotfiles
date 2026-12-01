@@ -105,20 +105,30 @@ let
         default = "local";
         local = {
           enable = true;
-          model = "gemma-4-e4b";
+          model = "spark-x2.6-4b";
           # --ctx-size in ./r-shibuya/local-llm.nix.
           contextWindow = 65536;
+          # Without thinking Spark often answers in prose instead of calling
+          # the tool.
+          defaultThinkingLevel = "low";
           extraProvider.compat.supportsReasoningEffort = true;
           extraModel = {
             reasoning = true;
-            # The effort that turns Gemma's thinking off; an unmapped `off`
-            # sends nothing, and Gemma then reasons.
-            thinkingLevelMap.off = "none";
-            # Gemma's recommended sampling.
+            # Spark's chat template takes only these efforts and answers 400 to
+            # any other; an unmapped `off` sends nothing, and Spark then reasons
+            # at high.
+            thinkingLevelMap = {
+              off = "none";
+              minimal = null;
+              low = "low";
+              medium = null;
+              high = "high";
+            };
+            # Spark's recommended sampling.
             samplingParams = {
               temperature = 1.0;
               top_p = 0.95;
-              top_k = 64;
+              top_k = 0;
             };
           };
         };
@@ -126,7 +136,7 @@ let
 
       programs.shellm = {
         enable = true;
-        local.model = "gemma-4-e4b";
+        local.model = "spark-x2.6-4b";
         reasoningEffort = "none";
         timeout = 30;
       };

@@ -4,12 +4,12 @@
 --
 -- It drives two local llama-servers, one at a time (profiles/r-shibuya/local-llm.nix):
 --
---   gemma-4-e4b        on 11434  the instruction feature, and the login default
+--   spark-x2.6-4b      on 11434  the instruction feature, and the login default
 --   Qwen2.5-Coder-3B   on  8012  FIM ghost-text completion
 --
 -- What changes with the loaded model. n_prefix and n_suffix are how many lines
 -- around the cursor or selection go into a request, and both features read
--- them: handed llama.vim's 256/64, gemma rewrote the whole surrounding file in
+-- them: handed llama.vim's 256/64, gemma-4-e4b rewrote the whole surrounding file in
 -- place of the selection on 3 of 6 instructions against a 76-line file, and
 -- at 3/3 kept to the selection on 6 of 6. FIM keeps llama.vim's own values.
 local modes = {
@@ -17,13 +17,12 @@ local modes = {
   fim = { auto_fim = true, n_prefix = 256, n_suffix = 64 },
 }
 
--- Gemma 4 reasons unless the request says otherwise, and its thinking is on or
--- off -- low, medium and the default all spent 700-1000 words and 50-60s on
--- one edit. Off, a rewrite of a 24-line method takes ~10s but often comes back
--- unchanged or with the code around it; on, it takes 30-60s and lands 3 times
--- in 4. So <leader>lli stays fast and <leader>llI asks for the thinking.
+-- Spark reasons at high unless the request says otherwise, which takes a minute
+-- even for a short answer, and its chat template rejects any effort but none,
+-- low and high. So <leader>lli turns it off and <leader>llI asks for low.
 -- params_inst is the patch in ../plugins.nix.
 local fast_params = { reasoning_effort = "none" }
+local thinking_params = { reasoning_effort = "low" }
 
 vim.g.llama_config = vim.tbl_extend("force", {
   -- <c-i> and <Tab> are the same keycode in a terminal, so accept_word keeps
@@ -42,7 +41,7 @@ vim.g.llama_config = vim.tbl_extend("force", {
 
   -- The instruction feature wants a chat model, which is the one on 11434.
   endpoint_inst = "http://127.0.0.1:11434/v1/chat/completions",
-  model_inst = "gemma-4-e4b",
+  model_inst = "spark-x2.6-4b",
 
   params_inst = fast_params,
 
@@ -87,7 +86,7 @@ vim.keymap.set("n", "<leader>llf", function() use("fim") end,
   { desc = "llama: load the completion model and turn ghost text on" })
 
 vim.keymap.set("n", "<leader>llg", function() use("chat") end,
-  { desc = "llama: load gemma for the instruction feature and turn ghost text off" })
+  { desc = "llama: load the chat model for the instruction feature and turn ghost text off" })
 
 -- The same as :LlamaInstruct, which is `-range=% call llama#inst(<line1>,
 -- <line2>)`, with the thinking asked for. llama#inst reads params_inst while it
@@ -96,19 +95,19 @@ vim.keymap.set("n", "<leader>llg", function() use("chat") end,
 -- straight afterwards races neither. A rerun or a follow-up goes out with
 -- whatever is set by then, which is fast.
 vim.api.nvim_create_user_command("LlamaInstructThinking", function(opts)
-  vim.cmd("let g:llama_config.params_inst = {}")
+  vim.cmd("let g:llama_config.params_inst = " .. vim.fn.string(thinking_params))
   local ok, err = pcall(vim.fn["llama#inst"], opts.line1, opts.line2)
   vim.cmd("let g:llama_config.params_inst = " .. vim.fn.string(fast_params))
   if not ok then
     error(err, 0)
   end
-end, { range = "%", desc = "llama: :LlamaInstruct with gemma thinking (30-60s)" })
+end, { range = "%", desc = "llama: :LlamaInstruct with thinking" })
 
 -- Mapped like llama.vim maps <leader>lli: the `:` leaves visual mode and fills
 -- in the '<,'> range, without touching whatever has been typed ahead, which
 -- is where the instruction for input() is waiting.
 vim.keymap.set("x", "<leader>llI", ":LlamaInstructThinking<CR>",
-  { silent = true, desc = "llama: apply an instruction to the selection with gemma thinking (30-60s)" })
+  { silent = true, desc = "llama: apply an instruction to the selection with thinking" })
 
 -- The keys are read back out of g:llama_config rather than listed a second
 -- time here, so this cannot describe a mapping that is not the one in force.
@@ -117,12 +116,12 @@ local function show_keymaps()
   local groups = {
     { "switch", {
       { "<leader>llf", "load the completion model, ghost text on" },
-      { "<leader>llg", "load gemma, ghost text off" },
+      { "<leader>llg", "load the chat model, ghost text off" },
       { "<leader>ll?", "this list" },
     } },
-    { "instruction, needs gemma", {
+    { "instruction, needs the chat model", {
       { cfg.keymap_inst_trigger, "apply an instruction to the selection" },
-      { "<leader>llI", "the same with gemma thinking, 30-60s" },
+      { "<leader>llI", "the same with thinking" },
       { cfg.keymap_inst_rerun, "run the last instruction again" },
       { cfg.keymap_inst_continue, "follow the last instruction with another" },
       { cfg.keymap_inst_accept, "keep the result" },

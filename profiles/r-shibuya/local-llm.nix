@@ -3,7 +3,7 @@
 let
   # Two llama-servers because one model cannot do both jobs. Editor completion
   # goes through llama-server's /infill, which needs the GGUF to declare
-  # fim_pre / fim_suf / fim_mid token ids; gemma-4-E4B-it is a general chat
+  # fim_pre / fim_suf / fim_mid token ids; Spark-X2.6-4B is a general chat
   # model and carries none, so /infill answers 501 "Infill is not supported by
   # this model". Nor can this 16GB machine hold both at once, so llama-use
   # below unloads one agent before loading the other, and only the chat one
@@ -23,35 +23,35 @@ let
     readyPath = "/health";
 
     args = [
-      # 3.22GB. -hf also finds the repo-root mtp-gemma-4-E4B-it.gguf, the QAT
-      # drafter at Q4_0 (60MB), which --spec-type below needs; a quant whose
-      # repo has no root mtp- file needs --model-draft instead.
-      "-hf" "unsloth/gemma-4-E4B-it-qat-GGUF:UD-Q2_K_XL"
-
-      # Measured with this file at 131072 ctx: code went from 26 tok/s to 39-42
-      # (36% of drafts accepted), Japanese prose dropped from 25 to 14-15
-      # (about 20%). A draft length of 2 was no better on either.
-      "--spec-type" "draft-mtp"
-      "--spec-draft-n-max" "4"
-
-      # -hf otherwise pulls mmproj-BF16 too, about 1GB resident for image
-      # input that nothing on this profile sends.
-      "--no-mmproj"
+      "-hf" "bartowski/Spark-X2.6-4B-GGUF:Q4_K_M"
 
       # The name /v1/models reports, and so the one pi, shellm and llama.vim
       # send. Pinned because the default is the GGUF's own general.name, which
       # changes with the quant.
-      "--alias" "gemma-4-e4b"
+      "--alias" "spark-x2.6-4b"
 
-      # Half of Gemma 4 E4B's 131072. The server sits at about 1.4GB idle and
-      # 1.7GB with 60k tokens in context; the full window costs another 1GB
-      # up front, and prefill at 135-270 tok/s makes a cold 60k prompt take
-      # about five minutes already.
+      # The model goes to 1M. 9 of its 36 layers attend to all of it, so the
+      # KV cache is about 2.3GiB here at f16 and half that at q8_0.
       "--ctx-size" "65536"
+      "--cache-type-k" "q8_0"
+      "--cache-type-v" "q8_0"
 
-      # unsloth ships chat-template fixes inside the GGUF, and their README is
-      # explicit that llama.cpp only picks them up under --jinja. Tool calling
-      # rides on the same template, which an agent needs.
+      # An explicit slot count turns the unified KV cache off, which splits
+      # --ctx-size between the slots and leaves pi half its contextWindow.
+      "--parallel" "2"
+      "--kv-unified"
+
+      # Saved prompts and checkpoints default to 8GiB and 32 a slot, and grew
+      # the server to 7.5GB in a few hours. Not 0: a pi session that shellm or
+      # llama.vim pushes out of its slot is restored from here.
+      "--cache-ram" "1024"
+      "--ctx-checkpoints" "4"
+
+      # /health answers 200 while the model is unloaded, so llama-use does not
+      # see the sleep; the next request loads it back.
+      "--sleep-idle-seconds" "900"
+
+      # Tool calling rides on the GGUF's chat template.
       "--jinja"
     ];
   };
@@ -76,7 +76,7 @@ let
       # A replacement has to be a model llama.cpp can recognise FIM tokens in:
       # src/llama-vocab.cpp matches the Qwen, Granite, DeepSeek, CodeLlama,
       # GLM-4.5 and Falcon spellings and nothing else, so one using Mistral's
-      # [PREFIX]/[SUFFIX]/[MIDDLE] answers 501 the same way gemma does.
+      # [PREFIX]/[SUFFIX]/[MIDDLE] answers 501 the same way Spark does.
       "--fim-qwen-3b-default"
     ];
   };
