@@ -63,7 +63,19 @@ in
       type = lib.types.listOf lib.types.str;
       # Not brave: it cloaks result URLs, which come back with no host
       # (searxng/searxng#6967).
-      default = [ "duckduckgo" "google cse" "mojeek" "github" "stackoverflow" ];
+      default = [
+        "duckduckgo"
+        "google cse"
+        "mojeek"
+        # In SearXNG's `it` category, so only a query with a bang (`!it`,
+        # `!mdn`) reaches these. In `general` they bury the web results: mdn
+        # and microsoft learn answer any query at all.
+        "github"
+        "stackoverflow"
+        "mdn"
+        "microsoft learn"
+        "npm"
+      ];
       description = "The engines queries may be sent to, by SearXNG's names.";
     };
 
