@@ -34,12 +34,17 @@ let
     # but reads NODE_EXTRA_CA_CERTS; nix.conf has sandbox = false, so the build
     # can read the CA. It goes under env because the derivation sets
     # __structuredAttrs, which keeps top-level attributes out of the builder's
-    # environment. The fixed output hash is unchanged. Drop once Hydra serves
-    # opencode again.
+    # environment. Drop once Hydra serves opencode again.
+    #
+    # nixpkgs' darwin outputHash for 2.3.0 does not match what bun installs
+    # (the same hash on every rebuild); master had moved to 2.4.1 with a new
+    # hash. Keyed on the version so a nixpkgs update falls back to upstream's.
     (final: prev: {
       opencode = prev.opencode.overrideAttrs (old: {
         node_modules = old.node_modules.overrideAttrs (nmOld: {
           env = (nmOld.env or { }) // { NODE_EXTRA_CA_CERTS = netskopeCA; };
+        } // prev.lib.optionalAttrs (old.version == "2.3.0") {
+          outputHash = "sha256-CuiNzUinBZ4I9cFRynqvqZ0RLcRigWSd9HFviW+a+wU=";
         });
       });
     })
