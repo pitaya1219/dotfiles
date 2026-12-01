@@ -92,6 +92,16 @@ in
         '';
       };
 
+      defaultThinkingLevel = lib.mkOption {
+        type = lib.types.enum [ "off" "minimal" "low" "medium" "high" "xhigh" "max" ];
+        default = "off";
+        description = ''
+          The level pi starts on when `extraModel.reasoning` is set; shift+tab
+          changes it per session. Off by default because a small local model
+          can spend a minute a turn thinking.
+        '';
+      };
+
       extraProvider = lib.mkOption {
         type = lib.types.attrs;
         default = { };
@@ -177,9 +187,7 @@ in
         defaultProvider = cfg.default;
         defaultModel = if defaultProvider == null then "" else (builtins.head defaultProvider.models).id;
       } // lib.optionalAttrs (cfg.default == "local" && cfg.local.extraModel.reasoning or false) {
-        # A small local model spends a minute a turn thinking; raise it per
-        # session with shift+tab.
-        defaultThinkingLevel = "off";
+        inherit (cfg.local) defaultThinkingLevel;
       })}";
     };
   };
