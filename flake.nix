@@ -185,7 +185,6 @@
       darwinConfigurations."r-shibuya" =
         (import ./profiles/r-shibuya.nix {
           inherit nixpkgs home-manager overlays nix-darwin;
-          extraModules = profileExtraModules.r-shibuya;
         }).mkDarwinConfiguration;
 
     in
