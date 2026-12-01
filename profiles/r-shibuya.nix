@@ -104,11 +104,23 @@ let
         karabiner.enable = true;
       };
 
-      # The llama-server on this machine is the only endpoint here — this
-      # is a corporate laptop, so nothing leaves it. It is started by
-      # ./r-shibuya/local-llm.nix; pi and shellm below both talk to it.
+      programs.degoog = {
+        enable = true;
+        caCertFile = netskopeCA;
+      };
+
+      # The llama-server on this machine is the only inference endpoint here —
+      # this is a corporate laptop, so no prompt leaves it. It is started by
+      # ./r-shibuya/local-llm.nix; pi and shellm below both talk to it. What
+      # does leave is each search query pi writes and each page it reads.
       programs.pi = {
         enable = true;
+        mcpServers.web = {
+          url = config.programs.degoog.mcpUrl;
+          timeout = 120;
+          exposure = "hidden";
+          toolExposure.bundle_search = "direct";
+        };
         default = "local";
         local = {
           enable = true;
@@ -184,6 +196,7 @@ let
         ../shared/programs/vibe.nix
         ../shared/programs/shellm.nix
         ../shared/programs/pi.nix
+        ../shared/programs/degoog.nix
         ../shared/programs/git.nix
         ../shared/programs/neovim.nix
         ../shared/programs/herdr.nix

@@ -59,8 +59,9 @@ in
     enable = lib.mkEnableOption ''
       the pi coding agent, wired to the endpoints below.
 
-      models.json and settings.json are merged into rather than linked, so
-      what pi writes there itself (/model, /settings) survives a switch
+      models.json, mcp.json and settings.json are merged into rather than
+      linked, so what pi writes there itself (/model, /mcp, /settings)
+      survives a switch
     '';
 
     default = lib.mkOption {
@@ -121,6 +122,12 @@ in
       };
     };
 
+    mcpServers = lib.mkOption {
+      type = lib.types.attrsOf lib.types.attrs;
+      default = { };
+      description = "Entries for `mcpServers` in pi's mcp.json.";
+    };
+
     pitaya = {
       enable = lib.mkEnableOption "koi's endpoint at ai.pitaya.f5.si as a provider";
 
@@ -178,6 +185,12 @@ in
       format = "json";
       target = "${agentDir}/models.json";
       generated = "${json "pi-models.json" { inherit providers; }}";
+    };
+
+    home.activation.installPiMcp = mergedConfig.activation {
+      format = "json";
+      target = "${agentDir}/mcp.json";
+      generated = "${json "pi-mcp.json" { inherit (cfg) mcpServers; }}";
     };
 
     home.activation.installPiSettings = mergedConfig.activation {
