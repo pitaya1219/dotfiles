@@ -161,6 +161,7 @@ let
         ../shared/activations/proton-pass.nix
         ../shared/activations/gapplin.nix
         ./r-shibuya/corp.nix
+        ./r-shibuya/elec-team-activity-digest.nix
         ../shared/programs/bare.nix
         ../shared/programs/logseq-view.nix
         ./r-shibuya/logseq-desktop.nix
