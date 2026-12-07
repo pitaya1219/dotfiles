@@ -119,7 +119,10 @@ let
           url = config.programs.degoog.mcpUrl;
           timeout = 120;
           exposure = "hidden";
-          toolExposure.bundle_search = "direct";
+          toolExposure = {
+            bundle_search = "direct";
+            scrape = "direct";
+          };
         };
         default = "local";
         local = {

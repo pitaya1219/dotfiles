@@ -69,6 +69,8 @@ in
       for engine in ${lib.escapeShellArgs engines}; do
         cp -R ${extensions}/engines/$engine $out/share/degoog/engines/
       done
+      mkdir -p $out/share/degoog/transports/brave-cdp
+      cp ${./brave-cdp/index.js} $out/share/degoog/transports/brave-cdp/index.js
       runHook postInstall
     '';
 
