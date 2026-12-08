@@ -34,26 +34,40 @@ let
   # shared/programs/mtg-minutes.nix.
   outvolBin = "/etc/profiles/per-user/${config.home.username}/bin/outvol";
 
-  # Matched on consumer_key_code, which is what the media keys send, and what
-  # F10-F12 become once Karabiner's fn_function_keys has run (complex
-  # modifications are applied after it).
-  manipulator = key: action: {
+  manipulator = from: action: {
     type = "basic";
-    from = {
-      consumer_key_code = key;
-      modifiers.optional = [ "any" ];
-    };
+    inherit from;
     to = [{ shell_command = "${outvolBin} ${action}"; }];
   };
+
+  # Complex modifications run before fn_function_keys, so on Apple-style
+  # keyboards (the built-in one, and the AZIO in Apple mode) the volume keys
+  # still arrive here as F10-F12; EventViewer shows them after conversion and
+  # is misleading. Bare F10-F12 are taken on the assumption that "Use F1, F2,
+  # etc. keys as standard function keys" is off; with fn held they fall
+  # through to fn_function_keys and stay F-keys.
+  functionKey = key: action: manipulator {
+    key_code = key;
+    modifiers.optional = [ "shift" "control" "option" "command" "caps_lock" ];
+  } action;
+
+  # Keyboards that send media keys as consumer usages directly.
+  consumerKey = key: action: manipulator {
+    consumer_key_code = key;
+    modifiers.optional = [ "any" ];
+  } action;
 
   karabinerRule = {
     title = "outvol (multi-output volume)";
     rules = [{
       description = "音量キーを outvol に渡す(複数出力装置でも音量を変えられる)";
       manipulators = [
-        (manipulator "volume_increment" "up")
-        (manipulator "volume_decrement" "down")
-        (manipulator "mute" "mute")
+        (functionKey "f12" "up")
+        (functionKey "f11" "down")
+        (functionKey "f10" "mute")
+        (consumerKey "volume_increment" "up")
+        (consumerKey "volume_decrement" "down")
+        (consumerKey "mute" "mute")
       ];
     }];
   };
