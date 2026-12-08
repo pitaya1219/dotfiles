@@ -97,6 +97,13 @@ let
 
       programs.browse.enable = true;
 
+      # The meeting setup routes output through the 会議用 multi-output device,
+      # which has no volume of its own, so the volume keys go through outvol.
+      programs.outvol = {
+        enable = true;
+        karabiner.enable = true;
+      };
+
       # The llama-server on this machine is the only endpoint here — this
       # is a corporate laptop, so nothing leaves it. It is started by
       # ./r-shibuya/local-llm.nix; pi and shellm below both talk to it.
@@ -168,6 +175,7 @@ let
         ./r-shibuya/local-llm.nix
         ../shared/programs/mtg-minutes.nix
         ../shared/programs/browse.nix
+        ../shared/programs/outvol.nix
         ../shared/programs/obs.nix
         ((import ../lib/taskfile-overrides.nix { inherit lib pkgs; }).forProfile "r-shibuya")
         ../shared/programs/bash.nix
