@@ -206,8 +206,13 @@ Once per machine, and again when the sign-in lapses (Zitadel's defaults: 30
 days unused or 90 days in all):
 
 ```bash
-pi-pitaya-login   # open the printed URL on any device and approve
+pi-pitaya-login                 # open the printed URL on any device and approve
+pi-pitaya-login --browser w3m   # or approve right here in a text browser
 ```
+
+Zitadel's login pages are plain forms, so w3m gets through a password and a
+one-time code; a passkey or security key needs a browser with WebAuthn (use
+another device for those).
 
 Until then pi's requests to koi fail with a message saying to run it. The
 tokens are cached under `~/.cache/pi/`; `pi-pitaya-token` renews the access
