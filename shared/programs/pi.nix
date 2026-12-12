@@ -176,6 +176,7 @@ in
 
       clientId = lib.mkOption {
         type = lib.types.str;
+        default = "403613013577367554";
         description = ''
           The client id of homelab's `ai-cli` Zitadel application
           (core/identity/tofu/ai.tf). A public client: no secret exists,
