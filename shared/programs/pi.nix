@@ -6,17 +6,30 @@ let
   agentDir = "${config.home.homeDirectory}/.pi/agent";
   json = name: value: pkgs.writeText name (builtins.toJSON value);
 
+  pitayaEnv = ''
+    PI_PITAYA_CLIENT_ID="${cfg.pitaya.clientId}"
+    PI_PITAYA_TOKEN_URL="${cfg.pitaya.tokenUrl}"
+    PI_PITAYA_DEVICE_URL="${cfg.pitaya.deviceUrl}"
+    export PI_PITAYA_CLIENT_ID PI_PITAYA_TOKEN_URL PI_PITAYA_DEVICE_URL
+  '';
+
   pitayaToken = pkgs.writeShellApplication {
     name = "pi-pitaya-token";
-    runtimeInputs = with pkgs; [ curl jq passage coreutils ];
-    text = ''
-      PI_PITAYA_PASSAGE_PREFIX="${cfg.pitaya.passagePrefix}"
-      PI_PITAYA_TOKEN_URL="${cfg.pitaya.tokenUrl}"
-      export PI_PITAYA_PASSAGE_PREFIX PI_PITAYA_TOKEN_URL
-    '' + builtins.readFile ../../tools/pi/pitaya-token.sh;
+    runtimeInputs = with pkgs; [ curl jq coreutils util-linux ];
+    text = pitayaEnv + builtins.readFile ../../tools/pi/pitaya-token.sh;
     meta = {
       description = "Print a cached bearer token for the homelab inference endpoint";
       mainProgram = "pi-pitaya-token";
+    };
+  };
+
+  pitayaLogin = pkgs.writeShellApplication {
+    name = "pi-pitaya-login";
+    runtimeInputs = with pkgs; [ curl jq coreutils ];
+    text = pitayaEnv + builtins.readFile ../../tools/pi/pitaya-login.sh;
+    meta = {
+      description = "Sign in to the homelab inference endpoint for pi-pitaya-token";
+      mainProgram = "pi-pitaya-login";
     };
   };
 
@@ -156,16 +169,18 @@ in
         default = "https://auth.pitaya.f5.si/oauth/v2/token";
       };
 
-      passagePrefix = lib.mkOption {
+      deviceUrl = lib.mkOption {
         type = lib.types.str;
-        default = "pi/oauth";
-        description = ''
-          The passage entry holding pi's OAuth client, as a prefix:
-          `<prefix>/client-id` and `<prefix>/client-secret`.
+        default = "https://auth.pitaya.f5.si/oauth/v2/device_authorization";
+      };
 
-          One client for pi on every profile, not one per machine: the
-          issuer's log tells pi apart from shellm, which is all it
-          needs to. Revoking it cuts every machine at once.
+      clientId = lib.mkOption {
+        type = lib.types.str;
+        description = ''
+          The client id of homelab's `ai-cli` Zitadel application
+          (core/identity/tofu/ai.tf). A public client: no secret exists,
+          the token is the signed-in person's, and `pi-pitaya-login`
+          signs in.
         '';
       };
     };
@@ -179,7 +194,7 @@ in
       }
     ];
 
-    home.packages = [ pkgs.pi-coding-agent ];
+    home.packages = [ pkgs.pi-coding-agent ] ++ lib.optional cfg.pitaya.enable pitayaLogin;
 
     home.activation.installPiModels = mergedConfig.activation {
       format = "json";

@@ -200,17 +200,19 @@ profile, wired to the same endpoints as shellm:
 | droid | `local` — the phone's server through shellm's forward, `pitaya` | local |
 | lepetitprince, aviateur, rose | `pitaya` — `ai.pitaya.f5.si` | pitaya |
 
-Switch with `/model`. `pitaya` uses one OAuth client for pi
-on every profile. Create it in Zitadel once, then:
+Switch with `/model`. `pitaya` signs in as you, through homelab's public
+`ai-cli` Zitadel application (`pitaya.clientId`): there is no secret to store.
+Once per machine, and again when the sign-in lapses (Zitadel's defaults: 30
+days unused or 90 days in all):
 
 ```bash
-passage insert pi/oauth/client-id
-passage insert pi/oauth/client-secret
+pi-pitaya-login   # open the printed URL on any device and approve
 ```
 
-pi reads them on its first request to koi, not at activation, so a missing
-entry shows up as a failed turn. The minted bearer is cached under
-`~/.cache/pi/` until shortly before it expires.
+Until then pi's requests to koi fail with a message saying to run it. The
+tokens are cached under `~/.cache/pi/`; `pi-pitaya-token` renews the access
+token with the refresh token, and prints it for other tools too (homelab's
+eval suite uses it).
 
 ### shellm
 
