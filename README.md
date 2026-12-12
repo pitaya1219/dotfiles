@@ -200,7 +200,15 @@ profile, wired to the same endpoints as shellm:
 | droid | `local` — the phone's server through shellm's forward, `pitaya` | local |
 | lepetitprince, aviateur, rose | `pitaya` — `ai.pitaya.f5.si` | pitaya |
 
-Switch with `/model`. `pitaya` signs in as you, through homelab's public
+Switch with `/model`. `pitaya` offers every model llm-proxy lists on
+`/v1/models` (koi's presets, Spark, Qwen4, dragonfruit's models), with the
+context each server allocates: an extension (`tools/pi/pitaya-models.ts`)
+fetches the list when the interactive UI starts and keeps the last one in
+`~/.cache/pi/pitaya-models.json`, which print mode (`pi -p`) and
+`--list-models` read. Nothing to register when koi gains a model; `pi -p
+--model <id>` also accepts an id that is not listed yet, with a warning.
+
+`pitaya` signs in as you, through homelab's public
 `ai-cli` Zitadel application (`pitaya.clientId`): there is no secret to store.
 Once per machine, and again when the sign-in lapses (Zitadel's defaults: 30
 days unused or 90 days in all):

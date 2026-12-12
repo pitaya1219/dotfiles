@@ -51,21 +51,27 @@ let
         } cfg.local.extraModel) ];
       } cfg.local.extraProvider;
     }
+    # An extension registers pitaya with every model llm-proxy lists
+    # (tools/pi/pitaya-models.ts). This entry only repeats its baseUrl: pi
+    # rejects an empty provider entry, which is what the merge would otherwise
+    # leave of the one models.json carried before the extension.
     // lib.optionalAttrs cfg.pitaya.enable {
-      pitaya = {
-        name = "pitaya";
-        inherit (cfg.pitaya) baseUrl;
-        api = "openai-completions";
-        apiKey = "!${lib.getExe pitayaToken}";
-        models = [{
-          id = cfg.pitaya.model;
-          inherit (cfg.pitaya) contextWindow;
-          cost = free;
-        }];
-      };
+      pitaya = { inherit (cfg.pitaya) baseUrl; };
     };
 
-  defaultProvider = providers.${cfg.default} or null;
+  pitayaExtension = pkgs.writeText "pitaya.ts" (builtins.replaceStrings [ "@PITAYA@" ] [
+    (builtins.toJSON {
+      inherit (cfg.pitaya) baseUrl;
+      tokenCommand = lib.getExe pitayaToken;
+      defaultModel = cfg.pitaya.model;
+      defaultContext = cfg.pitaya.contextWindow;
+    })
+  ] (builtins.readFile ../../tools/pi/pitaya-models.ts));
+
+  defaultModels =
+    lib.optionalAttrs cfg.local.enable { local = cfg.local.model; }
+    // lib.optionalAttrs cfg.pitaya.enable { pitaya = cfg.pitaya.model; };
+  defaultModel = defaultModels.${cfg.default} or null;
 in
 {
   options.programs.pi = {
@@ -153,15 +159,16 @@ in
         type = lib.types.str;
         default = "Gemma-4";
         description = ''
-          One of koi's router-mode preset names, declared in homelab's
-          infra/inventory/host_vars/koi/workload.yml.
+          The model pi starts on. Every model llm-proxy lists on /v1/models
+          is selectable with /model; this one is also there before the first
+          list has been fetched.
         '';
       };
 
       contextWindow = lib.mkOption {
         type = lib.types.ints.positive;
         default = 65536;
-        description = "The ctx_size of the `model` preset on koi.";
+        description = "Context window for a model whose listing carries none.";
       };
 
       tokenUrl = lib.mkOption {
@@ -190,12 +197,15 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = defaultProvider != null;
+        assertion = defaultModel != null;
         message = ''programs.pi.default is "${cfg.default}", which is not an enabled provider.'';
       }
     ];
 
-    home.packages = [ pkgs.pi-coding-agent ] ++ lib.optional cfg.pitaya.enable pitayaLogin;
+    # pi-pitaya-token is on PATH for other clients too (homelab's eval suite).
+    home.packages = [ pkgs.pi-coding-agent ] ++ lib.optionals cfg.pitaya.enable [ pitayaToken pitayaLogin ];
+
+    home.file.".pi/agent/extensions/pitaya.ts" = lib.mkIf cfg.pitaya.enable { source = pitayaExtension; };
 
     home.activation.installPiModels = mergedConfig.activation {
       format = "json";
@@ -214,7 +224,7 @@ in
       target = "${agentDir}/settings.json";
       generated = "${json "pi-settings.json" ({
         defaultProvider = cfg.default;
-        defaultModel = if defaultProvider == null then "" else (builtins.head defaultProvider.models).id;
+        defaultModel = if defaultModel == null then "" else defaultModel;
       } // lib.optionalAttrs (cfg.default == "local" && cfg.local.extraModel.reasoning or false) {
         inherit (cfg.local) defaultThinkingLevel;
       })}";
