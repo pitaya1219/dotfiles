@@ -8,7 +8,7 @@
 # never replaces one; its desktop job prints the url and hash to put here.
 
 let
-  version = "2.0.2-8a6n0m91";
+  version = "2.0.2-2nw99hgy";
 
   app = pkgs.stdenvNoCC.mkDerivation {
     pname = "logseq-db";
@@ -16,7 +16,7 @@ let
 
     src = pkgs.fetchurl {
       url = "https://git.pitaya.f5.si/api/packages/pitaya1219/generic/logseq-desktop/${version}/Logseq-DB-darwin-arm64.zip";
-      hash = "sha256-SFHg5NV9JvGqP5F1aghlRjEm6Km3u6eV41EP3Z6y4Wc=";
+      hash = "sha256-x9X/TtmQHAUikTPqm46yI0Q3dIPkVHJL/39ChZf2xLY=";
     };
 
     nativeBuildInputs = [ pkgs.unzip ];

@@ -208,11 +208,11 @@
       },
       "locked": {
         "dir": "apps/knowledge/logseq",
-        "lastModified": 1795503900,
-        "narHash": "sha256-50qSRSaKCkCmdO27aNhL3z6ubrvsJSh5wEGf3BQ5ZeY=",
+        "lastModified": 1797334358,
+        "narHash": "sha256-MgmweY7U0yOlyuxwh7Opy+DzYXgLFZkpHRgZi47UVHk=",
         "ref": "main",
-        "rev": "da3923c41c61bf74826f9cd7411c9abccedaaa89",
-        "revCount": 1146,
+        "rev": "4ea4edb845b363e85be5626243c345285e3401cf",
+        "revCount": 1334,
         "type": "git",
         "url": "https://git.pitaya.f5.si/pitaya1219/homelab.git"
       },
