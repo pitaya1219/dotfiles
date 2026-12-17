@@ -2,7 +2,7 @@
 name: loom-package-finetuned-gguf
 description: Turn a fine-tuned or LoRA-merged GGUF (same architecture as a published loom-fun package, different per-tensor quant types) into an AMD Loom package and serve it with Gufo on a Strix Halo host (koi). Use when a new training result must run on Loom, when a base Loom package fails to load a re-quantized GGUF ("requires N bytes ... but its entry has M"), or for "symbol is referenced but not defined" at program compilation.
 user-invocable: true
-version: 1.0.0
+version: 1.1.0
 ---
 
 # Package a fine-tuned GGUF for Loom
@@ -60,7 +60,7 @@ tar czf pkg.tgz -C $W/pkg .
 
 On koi (PowerShell through ansible/WinRM): extract the tarball to a package dir, copy the real GGUF to
 `<pkg>/parameter/<exact name in model.json>`, then `gufo serve llm --model <pkg dir> --context 32768 --sessions 1 --host … --port <free port>`.
-Gufo's loom provider loads a **local package directory** (`loader ... load_completed`, ~2 s). Check chat, a tool call, speed and a long Japanese answer set; compare against the production server on the same prompts.
+Gufo's loom provider loads a **local package directory** (`loader ... load_completed`, ~2 s). Check chat, a tool call, speed and a long Japanese answer set; compare against the production server on the same prompts. Serving a package in production behind llama-swap (the `gufo_model` role, own swap group) is wired and verified on koi: see `loom-migrate-model`, "Production on koi".
 
 
 ## Image input (a fine-tuned vision projector)
@@ -97,7 +97,8 @@ Verified: Spark's DSpark drafter (arch `dflash`, ~372 MB Q4_K_M) runs in Gufo 0.
 - **Big `Invoke-WebRequest -OutFile` stays at 0 bytes** for minutes. Use `System.Net.Http.HttpClient` with `ResponseHeadersRead` and a manual copy loop; verify the sha256.
 - **`Start-Process`, `-Command "& ..."` in a scheduled-task argument, or background jobs launched over WinRM do not survive / mis-quote.** Copy a `.ps1` to koi (`ansible.windows.win_copy`) and run it by `-File`; for a trial server use its own task, port and firewall rule, and remove them afterwards. Never kill by process name: match the port in the command line.
 - **Loom is not Linux-only on koi, but its generator is**: `port.sh`/`build.py` are bash/Python; keep generation off koi, ship only the 2 MB package.
-- **Speculative decoding is off** for a Loom package under Gufo (`speculative=off`); the production llama.cpp server with its drafter decodes faster, Loom prefills 2-4x faster. Say so when comparing.
+- **Drafter silently off**: without `--speculative dspark --dspark-model` Gufo loads a Loom package with `speculative=off` in the load log, and decode drops (Spark: 60 vs 83-129 tok/s). Production passes the flags through the model entry's `dspark_model` (see `loom-migrate-model`, "Production on koi").
+- **`insufficient_memory` 503, then 500 `loom: reset: CANCELLED` on every request**: a Loom instance that failed to load on a RAM-tight host stays broken until it is unloaded (`POST http://koi:11440/api/models/unload/<model>`); free host RAM first, then unload. Details in `loom-migrate-model`, "koi mechanics".
 - A GGUF re-quantized by hand needs nothing special: per-tensor types may differ, shapes and names must not. A tensor with a type outside `starter/formats.py` needs the `program-abi` "new quant format" recipe.
 
 ## Check list before reporting success
