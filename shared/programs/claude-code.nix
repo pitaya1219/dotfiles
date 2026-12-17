@@ -18,6 +18,34 @@
       type = lib.types.str;
       default = "sonnet";
     };
+
+    # Values for the extraKnownMarketplaces key of ~/.claude/settings.json:
+    # marketplace name -> { source = ...; }. Both this and enabledPlugins have
+    # scope "Any file" in Claude Code's settings, so the user-level settings
+    # file is enough. Claude Code itself clones a github marketplace into
+    # ~/.claude/plugins/marketplaces/ and installs enabled plugins into
+    # ~/.claude/plugins/cache/ on first start, so the first launch after a
+    # switch needs network; Nix only writes the two keys below.
+    dotfiles.claude-code.pluginMarketplaces = lib.mkOption {
+      type = lib.types.attrsOf lib.types.anything;
+      default = {
+        loom = {
+          source = {
+            source = "github";
+            repo = "loom-fun/loom-skills";
+          };
+        };
+      };
+    };
+
+    # Values for the enabledPlugins key of ~/.claude/settings.json:
+    # plugin-name@marketplace-name -> boolean.
+    dotfiles.claude-code.enabledPlugins = lib.mkOption {
+      type = lib.types.attrsOf lib.types.bool;
+      default = {
+        "loom@loom" = true;
+      };
+    };
   };
 
   config = let
@@ -96,7 +124,7 @@
       threeWay = false;
     };
 
-    home.file.".claude/settings.json".text = builtins.toJSON {
+    home.file.".claude/settings.json".text = builtins.toJSON ({
       statusLine = {
         type = "command";
         command = "${config.home.homeDirectory}/dotfiles/scripts/claude-statusline.sh";
@@ -198,7 +226,11 @@
           }
         ];
       };
-    };
+    } // lib.optionalAttrs (config.dotfiles.claude-code.pluginMarketplaces != {}) {
+      extraKnownMarketplaces = config.dotfiles.claude-code.pluginMarketplaces;
+    } // lib.optionalAttrs (config.dotfiles.claude-code.enabledPlugins != {}) {
+      enabledPlugins = config.dotfiles.claude-code.enabledPlugins;
+    });
 
     # Symlink to the Nix store — inspect this file to see what Nix contributes.
     home.file.".claude.json.nix".source = nixClaudeJson;
