@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 """CPU check: every GGUF tensor's on-disk byte size matches the view the generated program binds
-it with (command.parameter %weights, "<name>" : view<Nxi8|x f32> in program/llm.loom).
+it with (command.parameter %<scope>, "<name>" : view<Nxi8|x f32> in program/*.loom).
 This is the check loom-serve does at load ("weight ... requires N bytes ... but its entry has M"):
-a package built for another quant layout fails it. Usage:
-    check_param_views.py MODEL.gguf pkg/program/llm.loom
+a package built for another quant layout fails it. Two modes:
+    check_param_views.py MODEL.gguf PROGRAM.loom [PROGRAM.loom ...]   # one GGUF against program file(s)
+    check_param_views.py --pkg PKG_DIR                               # every parameter file listed in
+        PKG_DIR/model.json (variants.<v>.services.<s>.parameters.<scope>.files, format "gguf": the text
+        GGUF under "model" and the vision mmproj under "vision") against every program/*.loom and
+        gen/*.loom that binds it; each program file is matched to the parameter file whose tensor
+        names it binds, and every tensor of every parameter file must be bound with a matching size.
 Uses the gguf package when importable (exact n_bytes), else parses the header with struct.
 Standard library only otherwise; no GPU, no tensor data read."""
+import glob
+import json
+import os
 import re
 import sys
 
@@ -76,6 +84,7 @@ def _gguf_tensor_bytes_stdlib(path):
 
 
 def program_views(path):
+    """{tensor name: bound view bytes} for every command.parameter line in one program file."""
     out = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
@@ -85,22 +94,95 @@ def program_views(path):
     return out
 
 
-def main():
-    gguf, llm_loom = sys.argv[1], sys.argv[2]
-    tensors = gguf_tensor_bytes(gguf)
-    views = program_views(llm_loom)
+def check_pair(tensors, views, gguf_label, prog_label):
+    """Assert every binding in `views` exists in `tensors` with the same byte size, and every tensor is bound."""
     bad = 0
-    for name, nbytes in sorted(tensors.items()):
-        if name not in views:
-            print(f"MISSING in program: {name} (gguf {nbytes} bytes)")
+    for name, nbytes in sorted(views.items()):
+        if name not in tensors:
+            print(f"{prog_label}: binds a tensor the GGUF lacks: {name}")
             bad += 1
-        elif views[name] != nbytes:
-            print(f"SIZE MISMATCH: {name}: program view {views[name]} != gguf entry {nbytes}")
+        elif tensors[name] != nbytes:
+            print(f"SIZE MISMATCH: {name}: {prog_label} view {nbytes} != {gguf_label} entry {tensors[name]}")
             bad += 1
-    for name in sorted(set(views) - set(tensors)):
-        print(f"program binds a tensor the GGUF lacks: {name}")
+    for name in sorted(set(tensors) - set(views)):
+        print(f"MISSING in {prog_label}: {name} ({gguf_label} {tensors[name]} bytes)")
         bad += 1
-    print(f"{len(tensors)} tensors checked against {llm_loom}: {bad} problems")
+    return bad
+
+
+def parameter_files_of_pkg(pkg):
+    """[(scope, path, format)] for every parameter file model.json lists (relative paths resolved)."""
+    with open(os.path.join(pkg, "model.json"), encoding="utf-8") as f:
+        model = json.load(f)
+    out = []
+    for variant in model.get("variants", {}).values():
+        for svc in variant.get("services", {}).values():
+            for scope, p in (svc.get("parameters") or {}).items():
+                for item in p.get("files", []):
+                    out.append((scope, os.path.join(pkg, item["path"]), item.get("format", "gguf")))
+    return out
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--pkg":
+        pkg = args[1]
+        all_params = parameter_files_of_pkg(pkg)
+        params = [(scope, path, fmt) for scope, path, fmt in all_params if fmt == "gguf"]
+        for scope, path, fmt in all_params:
+            if fmt != "gguf":
+                print(f"SKIP: parameter scope '{scope}' file {path}: format {fmt} not gguf")
+        if not params:
+            sys.exit(f"{pkg}/model.json lists no gguf parameter files")
+        tables = []
+        for scope, path, _ in params:
+            rel = os.path.relpath(path, pkg)
+            if not os.path.isfile(path):
+                # the publish layout ships programs only: the GGUF is dropped into parameter/ at serve time
+                print(f"parameter scope '{scope}': {rel} (not present in this tree; listed by model.json)")
+                continue
+            tensors = gguf_tensor_bytes(path)
+            tables.append((scope, path, tensors))
+            print(f"parameter scope '{scope}': {rel} ({len(tensors)} tensors)")
+        if not tables:
+            print(f"--pkg mode: {len(params)} gguf parameter file(s) listed, none present (publish layout): 0 problems")
+            sys.exit(0)
+        programs = sorted(glob.glob(os.path.join(pkg, "program", "*.loom"))
+                          + glob.glob(os.path.join(pkg, "gen", "*.loom")))
+        bad, checked, bound = 0, 0, {}
+        for prog in programs:
+            views = program_views(prog)
+            if not views:
+                continue
+            rel = os.path.relpath(prog, pkg)
+            # the parameter file this program binds: the one whose tensor names cover the bindings
+            best = max(tables, key=lambda t: len(set(views) & set(t[2])))
+            overlap = len(set(views) & set(best[2]))
+            if overlap != len(views):
+                print(f"{rel}: {len(views) - overlap} binding(s) in no parameter file "
+                      f"(best scope '{best[0]}' covers {overlap}/{len(views)})")
+                bad += 1
+                continue
+            bound.setdefault(best[0], set()).update(views)
+            bad += check_pair(best[2], views, f"scope '{best[0]}' {os.path.basename(best[1])}", rel)
+            checked += len(best[2])
+        for scope, path, tensors in tables:
+            if scope not in bound:
+                print(f"parameter scope '{scope}' ({os.path.basename(path)}): no program binds its tensors")
+                bad += 1
+        print(f"--pkg mode: {len(params)} gguf parameter file(s), {checked} tensors checked: {bad} problems")
+        sys.exit(1 if bad else 0)
+
+    if len(args) < 2:
+        sys.exit(__doc__)
+    gguf, programs = args[0], args[1:]
+    tensors = gguf_tensor_bytes(gguf)
+    views = {}
+    for prog in programs:
+        for name, nbytes in program_views(prog).items():
+            views[name] = nbytes
+    bad = check_pair(tensors, views, gguf, ", ".join(programs))
+    print(f"{len(tensors)} tensors checked against {', '.join(programs)}: {bad} problems")
     sys.exit(1 if bad else 0)
 
 

@@ -1,0 +1,158 @@
+--- a/skills/loom-port-llm/starter/vision/gen_vision.py
++++ b/skills/loom-port-llm/starter/vision/gen_vision.py
+@@ -10,11 +10,12 @@
+ 
+ MAXROWS = 65536   # rows (tokens x heads) a kernel accepts
+ 
+-# ---- row norms: LayerNorm (w, b), RMSNorm (w), RMSNorm (no weight); width W = 32 * G, G <= 256 ----
++# ---- row norms: LayerNorm (w, b), RMSNorm (w), RMSNorm (no weight); width W = VW * G, G <= 256 ----
+ def norm(W, mode, eps, tag=""):
+     """tag: a name suffix for a second epsilon of the same width and mode (granite4_vision QFormer: 1e-12)."""
+-    assert W % 8 == 0 and W // 8 <= 1024
+-    G = -(-W // 32)  # diag: relaxed
++    VW = 32 if W % 32 == 0 else 8   # odd widths (a 72-wide head norm): 8-wide chunks, as attention does
++    assert W % VW == 0 and W // VW <= 256
++    G = W // VW
+     name = f"v_norm_{mode}_{W}{tag}"
+     ln = mode == "ln"
+     wargs = {"ln": ", %w: buffer, %b: buffer", "rmsw": ", %w: buffer", "rms": ""}[mode]
+@@ -32,54 +33,54 @@
+   %c0 = index.constant 0 : index
+   %groups = index.constant $G : index
+   %zero_f = scalar.constant 0.0 : f32
+-  %zero32 = vector.splatf 0.0 : vector<32xf32>
++  %zero32 = vector.splatf 0.0 : vector<$VWxf32>
+   %count = scalar.constant $W.0 : f32
+   %active = index.cmp ult, %lane, %groups : index
+-  %x_view = buffer.view %x[%zero] : buffer -> view<[%rows]x$Gx32xf32>
+-  %xv = scf.if %active -> (vector<32xf32>) {
++  %x_view = buffer.view %x[%zero] : buffer -> view<[%rows]x$Gx$VWxf32>
++  %xv = scf.if %active -> (vector<$VWxf32>) {
+     %bl = index.assume %lane [range(%lane, 0, $GM1)] : index
+-    %a = vector.load %x_view[%row, %bl, %c0] : view<[%rows]x$Gx32xf32> -> vector<32xf32>
+-    scf.yield %a : vector<32xf32>
++    %a = vector.load %x_view[%row, %bl, %c0] : view<[%rows]x$Gx$VWxf32> -> vector<$VWxf32>
++    scf.yield %a : vector<$VWxf32>
+   } else {
+-    scf.yield %zero32 : vector<32xf32>
++    scf.yield %zero32 : vector<$VWxf32>
+   }
+ $CENTER
+-  %sq = vector.mulf %xc, %xc : vector<32xf32>
+-  %local = vector.reduce<addf> %sq, %zero_f : vector<32xf32>, f32
++  %sq = vector.mulf %xc, %xc : vector<$VWxf32>
++  %local = vector.reduce<addf> %sq, %zero_f : vector<$VWxf32>, f32
+   %sum = kernel.workgroup.reduce<addf> %local : f32
+   %mean = scalar.divf %sum, %count : f32
+   %eps = scalar.constant $EPS : f32
+   %stable = scalar.addf %mean, %eps : f32
+   %inv = scalar.rsqrtf %stable : f32
+-  %invs = vector.splat %inv : vector<32xf32>
++  %invs = vector.splat %inv : vector<$VWxf32>
+   scf.if %active {
+     %bl = index.assume %lane [range(%lane, 0, $GM1)] : index
+-    %xn = vector.mulf %xc, %invs : vector<32xf32>
++    %xn = vector.mulf %xc, %invs : vector<$VWxf32>
+ $APPLY
+-    %y_view = buffer.view %y[%zero] : buffer -> view<[%rows]x$Gx32xf32>
+-    vector.store %r, %y_view[%row, %bl, %c0] : vector<32xf32>, view<[%rows]x$Gx32xf32>
++    %y_view = buffer.view %y[%zero] : buffer -> view<[%rows]x$Gx$VWxf32>
++    vector.store %r, %y_view[%row, %bl, %c0] : vector<$VWxf32>, view<[%rows]x$Gx$VWxf32>
+   }
+   kernel.return
+ }
+ '''
+-    center = ('''  %xlocal = vector.reduce<addf> %xv, %zero_f : vector<32xf32>, f32
++    center = ('''  %xlocal = vector.reduce<addf> %xv, %zero_f : vector<$VWxf32>, f32
+   %xsum = kernel.workgroup.reduce<addf> %xlocal : f32
+   %xmean = scalar.divf %xsum, %count : f32
+-  %xmeans = vector.splat %xmean : vector<32xf32>
+-  %xd = vector.subf %xv, %xmeans : vector<32xf32>
+-  %xc = scf.select %active, %xd, %zero32 : vector<32xf32>''' if ln else "  %xc = vector.addf %xv, %zero32 : vector<32xf32>")
+-    apply = {"ln": '''    %w_view = buffer.view %w[%zero] : buffer -> view<$Gx32xf32>
+-    %b_view = buffer.view %b[%zero] : buffer -> view<$Gx32xf32>
+-    %wv = vector.load %w_view[%bl, %c0] : view<$Gx32xf32> -> vector<32xf32>
+-    %bv = vector.load %b_view[%bl, %c0] : view<$Gx32xf32> -> vector<32xf32>
+-    %xw = vector.mulf %xn, %wv : vector<32xf32>
+-    %r = vector.addf %xw, %bv : vector<32xf32>''',
+-             "rmsw": '''    %w_view = buffer.view %w[%zero] : buffer -> view<$Gx32xf32>
+-    %wv = vector.load %w_view[%bl, %c0] : view<$Gx32xf32> -> vector<32xf32>
+-    %r = vector.mulf %xn, %wv : vector<32xf32>''',
+-             "rms": "    %r = vector.addf %xn, %zero32 : vector<32xf32>"}[mode]
++  %xmeans = vector.splat %xmean : vector<$VWxf32>
++  %xd = vector.subf %xv, %xmeans : vector<$VWxf32>
++  %xc = scf.select %active, %xd, %zero32 : vector<$VWxf32>''' if ln else "  %xc = vector.addf %xv, %zero32 : vector<$VWxf32>")
++    apply = {"ln": '''    %w_view = buffer.view %w[%zero] : buffer -> view<$Gx$VWxf32>
++    %b_view = buffer.view %b[%zero] : buffer -> view<$Gx$VWxf32>
++    %wv = vector.load %w_view[%bl, %c0] : view<$Gx$VWxf32> -> vector<$VWxf32>
++    %bv = vector.load %b_view[%bl, %c0] : view<$Gx$VWxf32> -> vector<$VWxf32>
++    %xw = vector.mulf %xn, %wv : vector<$VWxf32>
++    %r = vector.addf %xw, %bv : vector<$VWxf32>''',
++             "rmsw": '''    %w_view = buffer.view %w[%zero] : buffer -> view<$Gx$VWxf32>
++    %wv = vector.load %w_view[%bl, %c0] : view<$Gx$VWxf32> -> vector<$VWxf32>
++    %r = vector.mulf %xn, %wv : vector<$VWxf32>''',
++             "rms": "    %r = vector.addf %xn, %zero32 : vector<$VWxf32>"}[mode]
+     return name, T(src.replace("$CENTER", center).replace("$APPLY", apply), NAME=name, WARGS=wargs, G=G, GM1=G - 1, W=W,
+-                   EPS=repr(float(eps)), MAXROWS=MAXROWS)
++                   VW=VW, EPS=repr(float(eps)), MAXROWS=MAXROWS)
+ 
+ # ---- elementwise over n = rows * width (flat), 256 threads x 4 values ----
+ EW_OPS = {
+@@ -226,6 +227,44 @@
+ '''
+     return name, T(src.replace("$BODY", body), NAME=name, N=N, MAXROWS=MAXROWS, CG=(N + 255) // 256)
+ 
++# ---- gemma4v projector tail (Gemma 4 26B/31B towers): y[r, c] = (x[r, c] - bias[c]) * scale[c] ----
++def std_affine(N):
++    name = f"v_std_affine_{N}"
++    src = '''kernel.def export("$NAME") @$NAME(%rows: index) {
++  %c1 = index.constant 1 : index
++  %c256 = index.constant 256 : index
++  %cols = index.constant $N : index
++  %cg = index.constant $CG : index
++  kernel.launch.config workgroups(%rows, %cg, %c1) workgroup_size(%c256, %c1, %c1) : index
++} launch(%rows_arg: index, %x: buffer, %bias: buffer, %scale: buffer, %y: buffer) {
++  %rows = index.assume %rows_arg [range(%rows_arg, 1, $MAXROWS)] : index
++  %c256 = index.constant 256 : index
++  %cols = index.constant $N : index
++  %row_id = kernel.workgroup.id<x> : index
++  %row = index.assume %row_id [lt(%row_id, %rows)] : index
++  %cg = kernel.workgroup.id<y> : index
++  %lid = kernel.workitem.id<x> : index
++  %c = index.madd %cg, %c256, %lid : index
++  %live = index.cmp ult, %c, %cols : index
++  scf.if %live {
++    %bc = index.assume %c [lt(%c, %cols)] : index
++    %zero = index.constant 0 : offset
++    %xv = buffer.view %x[%zero] : buffer -> view<[%rows]x$Nxf32>
++    %bv = buffer.view %bias[%zero] : buffer -> view<$Nxf32>
++    %sv = buffer.view %scale[%zero] : buffer -> view<$Nxf32>
++    %x0 = view.load %xv[%row, %bc] : view<[%rows]x$Nxf32> -> f32
++    %b0 = view.load %bv[%bc] : view<$Nxf32> -> f32
++    %s0 = view.load %sv[%bc] : view<$Nxf32> -> f32
++    %d = scalar.subf %x0, %b0 : f32
++    %r = scalar.mulf %d, %s0 : f32
++    %yv = buffer.view %y[%zero] : buffer -> view<[%rows]x$Nxf32>
++    view.store %r, %yv[%row, %bc] : f32, view<[%rows]x$Nxf32>
++  }
++  kernel.return
++}
++'''
++    return name, T(src, NAME=name, N=N, MAXROWS=MAXROWS, CG=(N + 255) // 256)
++
+ # ---- linear layers: row-scaled F16 activations x WMMA GEMM (the starter's gen_gemm, rows padded to 64) ----
+ import os as _os, sys as _sys
+ _HERE = _os.path.dirname(_os.path.abspath(__file__))
+--- a/skills/loom-port-llm/starter/vision/encoder.py
++++ b/skills/loom-port-llm/starter/vision/encoder.py
+@@ -284,8 +284,8 @@
+     m = c["merge"]
+     if fam == "gemma4v":
+         pk3 = p.k(G.avgpool(E, m, math.sqrt(E))); p.launch(pk3, [S("M")], [S("M"), S("gw"), S("T"), B("h"), B("m_in")])
+-        if "v.std_bias" in c["tensors"]:
+-            raise SystemExit("STOP: gemma4v std_bias/std_scale not implemented yet")
++        if "v.std_bias" in c["tensors"]:   # Gemma 4 26B/31B towers: (g - std_bias) * std_scale after the pool
++            sk = p.k(G.std_affine(E)); p.launch(sk, [S("M")], [S("M"), B("m_in"), W("v.std_bias"), W("v.std_scale"), B("m_in")])
+         norm("m_in", "m_in", "M", E, "rms")
+         lin("m_in", E, c["out"], "mm.input_projection.weight", "out", "M", clamp_pref="mm.input_projection")
+     elif fam in QWEN_VL:

@@ -62,6 +62,23 @@ On koi (PowerShell through ansible/WinRM): extract the tarball to a package dir,
 `<pkg>/parameter/<exact name in model.json>`, then `gufo serve llm --model <pkg dir> --context 32768 --sessions 1 --host … --port <free port>`.
 Gufo's loom provider loads a **local package directory** (`loader ... load_completed`, ~2 s). Check chat, a tool call, speed and a long Japanese answer set; compare against the production server on the same prompts.
 
+
+## Image input (a fine-tuned vision projector)
+
+Verified on Spark-X2.6-4B: text + image output identical to the production llama.cpp server (colour and text-in-image checks, 1024x1024).
+
+```bash
+# header-only stub of the mmproj as in step 1, then, instead of nothing, after inspect (step 3):
+$T -I $SK/loom-port-llm/starter/vision/add_vision.py cfg.json local/<name> <mmproj stub>
+# prints VISION_RESULT {family, encoder, out}; supported families: gemma4v, qwen3vl_merger, qwen2.5vl_merger, muse-glimmer
+```
+
+- The package then lists the mmproj as a second parameter file (`parameters.vision`); drop it into `parameter/` next to the model GGUF. `check_param_views.py --pkg <pkg>` checks every parameter file of the package against every program.
+- Compare the projector's tensors against the family's validated reference (shapes, `clip.projector_type`, which optional tensors exist). Spark's tower (27 blocks, E1152, head_dim 72, `v.std_bias`/`v.std_scale`) was outside the stock starter: it stopped at an assert (QK-norm width 72 is not a multiple of 32) and at `std_bias/std_scale not implemented`. `scripts/starter-vision-gemma4v-26b.patch` is the fix, applied to a **copy** of the starter (never edit the plugin cache); build with that copy's `build.py`.
+- **The first version of that patch produced garbage images and nothing on CPU caught it**: the norm weights were still viewed as `view<Gx32xf32>` while the load used 8-wide vectors, so a 72-element buffer was read with stride 32 (every layer's attention broken). Symptom: image tokens counted correctly, text-only fine, image answers empty/nonsense. Odd widths (anything not a multiple of 32) are the risk: check each generated view against the width the loads use.
+- Debug order for a wrong image answer: (1) a solid-colour 1024x1024 image against the production server; (2) `scripts/vision-test/run_vision_tests.py` on koi (hrx-loom win_amd64 wheel in a venv: per-stage max/mean error against the NumPy reference `ref_gemma4v.py`, first diverging stage visible) before touching kernels by hand.
+- Loom's gemma4v size rule is 70-1120 image tokens, llama.cpp production used 256-1120: small images give different token counts.
+
 ## Things that went wrong (and why)
 
 - **"weight 'X' requires N bytes from checkpoint source zero, but its entry has M"**: the package was built for another quant layout. Rebuild from the actual GGUF (this skill); `check_param_views.py` reproduces the error on CPU.
