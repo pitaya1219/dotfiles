@@ -79,6 +79,16 @@ $T -I $SK/loom-port-llm/starter/vision/add_vision.py cfg.json local/<name> <mmpr
 - Debug order for a wrong image answer: (1) a solid-colour 1024x1024 image against the production server; (2) `scripts/vision-test/run_vision_tests.py` on koi (hrx-loom win_amd64 wheel in a venv: per-stage max/mean error against the NumPy reference `ref_gemma4v.py`, first diverging stage visible) before touching kernels by hand.
 - Loom's gemma4v size rule is 70-1120 image tokens, llama.cpp production used 256-1120: small images give different token counts.
 
+
+## Speculative decoding (drafter)
+
+Verified: Spark's DSpark drafter (arch `dflash`, ~372 MB Q4_K_M) runs in Gufo 0.42.0 on a Loom package; output with the drafter is identical to `--speculative off` at temperature 0 (5 prompts), decode 83-129 vs 60 tok/s.
+
+- Build from the (vision-patched) starter copy with `--draft dflash --drafter <drafter GGUF stub> --draft-depth 3`. The drafter GGUF needs `scripts/starter-dspark-spark.patch` (no qk-norm tensors, `fc_norm`, per-head `attn_gate`, gelu); apply it to the starter copy with `patch -p1`.
+- The drafter becomes a third parameter file by name. **Gufo does not enable it from the card**: serve with `--speculative dspark --dspark-model <path>`; the load log's `speculative=off` is the tell. Tool-bearing requests do not draft (gufo#1334).
+- **`TARGET/059` at load** (`g_gemm_q4_k_store ... n_arg requires [64, 262144] but known facts prove [16, 16]`): the patch first sent the drafter's 16-output `attn_gate` through the GEMM path; tiny projections must use `lin_mv`. Size and symbol checks cannot see this; `scripts/check_target.py PKG_DIR_OR_TGZ` drives the SDK compiler (`libloomc.so`) with the target profile on CPU and reproduces the koi error. Run it on every package (and on one that is known to load).
+- Spec gate on koi: same prompts, temperature 0, drafter on vs off, output identical; draft_n / draft_n_accepted from the response `timings`.
+
 ## Things that went wrong (and why)
 
 - **"weight 'X' requires N bytes from checkpoint source zero, but its entry has M"**: the package was built for another quant layout. Rebuild from the actual GGUF (this skill); `check_param_views.py` reproduces the error on CPU.
@@ -92,4 +102,4 @@ $T -I $SK/loom-port-llm/starter/vision/add_vision.py cfg.json local/<name> <mmpr
 
 ## Check list before reporting success
 
-`check_symbols.py` OK on the package and the reference; `check_param_views.py` 0 problems; koi `load_completed`; chat + tool call work; long-answer leak test (zh/Hangul) and speed measured against the production server; the real GGUF's sha256 recorded.
+`check_symbols.py` and `check_target.py` OK on the package and the reference; `check_param_views.py` 0 problems; koi `load_completed`; chat + tool call work; long-answer leak test (zh/Hangul) and speed measured against the production server; the real GGUF's sha256 recorded.

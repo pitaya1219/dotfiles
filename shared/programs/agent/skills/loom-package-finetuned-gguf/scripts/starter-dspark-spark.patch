@@ -1,0 +1,345 @@
+--- a/draft/gen_dflash.py
++++ b/draft/gen_dflash.py
+@@ -57,6 +57,13 @@
+         "window": A("attention.sliding_window") or 0, "conv": conv, "selector": sel, "markov": markov,
+         "logit_scale": A("logit_scale"), "softcap": A("final_logit_softcapping"), "embed_scale": A("embedding_scale"),
+         "mask_id": f("tokenizer.ggml.mask_token_id"), "tensors": tensors,
++        # Spark-style DSpark extras (llama.cpp dflash.cpp: all optional): per-head q/k norms are absent when the
++        # trunk has no qk_norm; fc_norm is a per-target-layer norm on the tapped features before fc; attn_gate is a
++        # per-head sigmoid gate on the block's attention output; hidden_activation names the draft FFN's gate act
++        # (the draft FFN reuses the trunk's swiglu/geglu kernels, so it must match cfg ffn_act).
++        "qk_norm": "blk.0.attn_q_norm.weight" in tensors and "blk.0.attn_k_norm.weight" in tensors,
++        "fc_norm": "fc_norm.weight" in tensors, "attn_gate": "blk.0.attn_gate.weight" in tensors,
++        "act": A("hidden_activation"),
+     }
+ 
+ 
+@@ -480,7 +487,11 @@
+     LN = 2.0 * math.log(F["rope_theta"]) / D
+     POSB = KVH * D * 2
+     W = F["window"] or 0
++    QKN = bool(F.get("qk_norm"))          # per-head q/k norms (llama.cpp: TENSOR_NOT_REQUIRED, absent in Spark DSpark)
++    GATE = bool(F.get("attn_gate"))        # per-head sigmoid gate on the block attention output (Spark DSpark)
++    FCN = bool(F.get("fc_norm"))           # per-target-layer norm on the tapped features before fc
+     MR = g["MROPE"]
++    warg = ", %w: buffer" if QKN else ""
+     T = [embed_kernel(g)] if own_embed(g) else []
+     if MR:
+         T.append(rope_info_kernel())
+@@ -512,8 +523,18 @@
+   kernel.return
+ }}
+ """)
+-    # shared per-head rmsnorm + NeoX RoPE: lane l owns dims l and l + D/2
+-    def norm_rope(src_view, head, pos):
++    # shared per-head rmsnorm + NeoX RoPE: lane l owns dims l and l + D/2; without q/k norm weights
++    # (Spark DSpark) the norm is weightless
++    def norm_rope(src_view, head, pos, normed=True):
++        wpart = (f"""    %wa = view.load %w_view[%lane] : view<{D}xf32> -> f32
++    %wb = view.load %w_view[%lane2] : view<{D}xf32> -> f32
++    %na = scalar.mulf %a, %inv : f32
++    %nb = scalar.mulf %b, %inv : f32
++    %sa = scalar.mulf %na, %wa : f32
++    %sb = scalar.mulf %nb, %wb : f32
++""" if normed else """    %sa = scalar.mulf %a, %inv : f32
++    %sb = scalar.mulf %b, %inv : f32
++""")
+         return f"""    %a = view.load {src_view}[%token, {head}, %lane] : view<[%tokens]x%NHx{D}xf32> -> f32
+     %b = view.load {src_view}[%token, {head}, %lane2] : view<[%tokens]x%NHx{D}xf32> -> f32
+     %aa = scalar.mulf %a, %a : f32
+@@ -525,13 +546,7 @@
+     %eps = scalar.constant {EPS!r} : f32
+     %var = scalar.addf %mean, %eps : f32
+     %inv = scalar.rsqrtf %var : f32
+-    %wa = view.load %w_view[%lane] : view<{D}xf32> -> f32
+-    %wb = view.load %w_view[%lane2] : view<{D}xf32> -> f32
+-    %na = scalar.mulf %a, %inv : f32
+-    %nb = scalar.mulf %b, %inv : f32
+-    %sa = scalar.mulf %na, %wa : f32
+-    %sb = scalar.mulf %nb, %wb : f32
+-    %pair = index.cast %lane : index to i32
++{wpart}    %pair = index.cast %lane : index to i32
+     %pair_f = scalar.uitofp %pair : i32 to f32
+     %pos_f = scalar.sitofp {pos} : i32 to f32
+     %step = scalar.constant {-LN!r} : f32
+@@ -547,6 +562,7 @@
+     %ra = scalar.subf %ac, %bs : f32
+     %rb = scalar.addf %bc, %as : f32
+ """
++    wview = "  %w_view = buffer.view %w[%zero] : buffer -> view<{D}xf32>\n" if QKN else ""
+     head_prelude = f"""  %token_id = kernel.workgroup.id<x> : index
+   %token = index.assume %token_id [range(%token_id, 0, 2147483646), lt(%token_id, %tokens)] : index
+   %head_id = kernel.workgroup.id<y> : index
+@@ -561,8 +577,7 @@
+   %position32 = view.load %info_view[%token, 1] : view<[%tokens]x4xi32> -> i32
+   %live32 = view.load %info_view[%token, 2] : view<[%tokens]x4xi32> -> i32
+   %live = scalar.cmpi ne, %live32, %c0_i32 : i32
+-  %w_view = buffer.view %w[%zero] : buffer -> view<{D}xf32>
+-"""
++{wview}"""
+     kv_offset = f"""
+ // Byte offset of (plane, position) in the draft K/V cache for `row` (16-position pages, same page maps as the
+ // target; positions are {POSB} bytes: {KVH} KV heads x {D} dims of F16).
+@@ -601,7 +616,7 @@
+   %lanes = index.constant {HALF} : index
+   %c1 = index.constant 1 : index
+   kernel.launch.config workgroups(%tokens, %ckv, %c1) workgroup_size(%lanes, %c1, %c1) : index
+-}} launch(%tokens_arg: index, %layer_arg: index, %context_arg: index, %pool_arg: index, %k: buffer, %v: buffer, %w: buffer, %info: buffer, %origins: buffer, %cache: buffer{", %rinfo: buffer" if MR else ""}) {{
++}} launch(%tokens_arg: index, %layer_arg: index, %context_arg: index, %pool_arg: index, %k: buffer, %v: buffer{warg}, %info: buffer, %origins: buffer, %cache: buffer{", %rinfo: buffer" if MR else ""}) {{
+   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+   %layer = index.assume %layer_arg [range(%layer_arg, 0, {F["layers"] - 1})] : index
+   %context = index.assume %context_arg [range(%context_arg, 16, 262144)] : index
+@@ -609,7 +624,7 @@
+ {head_prelude}  %kh = index.assume %head_id [range(%head_id, 0, {KVH - 1})] : index
+   %k_view = buffer.view %k[%zero] : buffer -> view<[%tokens]x{KVH}x{D}xf32>
+   %v_view = buffer.view %v[%zero] : buffer -> view<[%tokens]x{KVH}x{D}xf32>
+-{"  %rinfo_view = buffer.view %rinfo[%zero] : buffer -> view<[%tokens]x4xi32>" + chr(10) + "  %rope32 = view.load %rinfo_view[%token, 1] : view<[%tokens]x4xi32> -> i32" + chr(10) if MR else ""}""" + norm_rope("%k_view", "%kh", "%rope32" if MR else "%position32").replace("%NH", str(KVH)) + f"""  scf.if %live {{
++{"  %rinfo_view = buffer.view %rinfo[%zero] : buffer -> view<[%tokens]x4xi32>" + chr(10) + "  %rope32 = view.load %rinfo_view[%token, 1] : view<[%tokens]x4xi32> -> i32" + chr(10) if MR else ""}""" + norm_rope("%k_view", "%kh", "%rope32" if MR else "%position32", QKN).replace("%NH", str(KVH)) + f"""  scf.if %live {{
+     %c15 = index.constant 15 : index
+     %c16 = index.constant 16 : index
+     %c2 = index.constant 2 : index
+@@ -646,11 +661,11 @@
+   %lanes = index.constant {HALF} : index
+   %c1 = index.constant 1 : index
+   kernel.launch.config workgroups(%tokens, %cq, %c1) workgroup_size(%lanes, %c1, %c1) : index
+-}} launch(%tokens_arg: index, %q: buffer, %w: buffer, %info: buffer) {{
++}} launch(%tokens_arg: index, %q: buffer{warg}, %info: buffer) {{
+   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+ {head_prelude}  %qh = index.assume %head_id [range(%head_id, 0, {QH - 1})] : index
+   %q_view = buffer.view %q[%zero] : buffer -> view<[%tokens]x{QH}x{D}xf32>
+-""" + norm_rope("%q_view", "%qh", "%position32").replace("%NH", str(QH)) + f"""  view.store %ra, %q_view[%token, %qh, %lane] : f32, view<[%tokens]x{QH}x{D}xf32>
++""" + norm_rope("%q_view", "%qh", "%position32", QKN).replace("%NH", str(QH)) + f"""  view.store %ra, %q_view[%token, %qh, %lane] : f32, view<[%tokens]x{QH}x{D}xf32>
+   view.store %rb, %q_view[%token, %qh, %lane2] : f32, view<[%tokens]x{QH}x{D}xf32>
+   kernel.return
+ }}
+@@ -660,15 +675,101 @@
+   %lanes = index.constant {HALF} : index
+   %c1 = index.constant 1 : index
+   kernel.launch.config workgroups(%tokens, %ckv, %c1) workgroup_size(%lanes, %c1, %c1) : index
+-}} launch(%tokens_arg: index, %k: buffer, %w: buffer, %info: buffer) {{
++}} launch(%tokens_arg: index, %k: buffer{warg}, %info: buffer) {{
+   %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
+ {head_prelude}  %kh = index.assume %head_id [range(%head_id, 0, {KVH - 1})] : index
+   %k_view = buffer.view %k[%zero] : buffer -> view<[%tokens]x{KVH}x{D}xf32>
+-""" + norm_rope("%k_view", "%kh", "%position32").replace("%NH", str(KVH)) + f"""  view.store %ra, %k_view[%token, %kh, %lane] : f32, view<[%tokens]x{KVH}x{D}xf32>
++""" + norm_rope("%k_view", "%kh", "%position32", QKN).replace("%NH", str(KVH)) + f"""  view.store %ra, %k_view[%token, %kh, %lane] : f32, view<[%tokens]x{KVH}x{D}xf32>
+   view.store %rb, %k_view[%token, %kh, %lane2] : f32, view<[%tokens]x{KVH}x{D}xf32>
+   kernel.return
+ }}
+ """)
++    if GATE:
++        T.append(f"""
++// Spark DSpark per-head sigmoid gate on the block attention output (blk.N.attn_gate.weight [H, QH], optional in
++// llama.cpp dflash.cpp wqkv_gate): o[t, h*D + d] *= sigmoid(gh[t, h]); the gate logits are a [H, QH] matvec of the
++// pre-attention normed input, computed by the caller into %gh.
++kernel.def export("g_dfl_gate") @g_dfl_gate(%tokens: index) {{
++  %c1 = index.constant 1 : index
++  %c256 = index.constant 256 : index
++  kernel.launch.config workgroups(%tokens, %c1, %c1) workgroup_size(%c256, %c1, %c1) : index
++}} launch(%tokens_arg: index, %gh: buffer, %o: buffer) {{
++  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
++  %token_id = kernel.workgroup.id<x> : index
++  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
++  %lane_id = kernel.workitem.id<x> : index
++  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
++  %zero = index.constant 0 : offset
++  %c256 = index.constant 256 : index
++  %cqd = index.constant {QH * D} : index
++  %cd = index.constant {D} : index
++  %gh_view = buffer.view %gh[%zero] : buffer -> view<[%tokens]x{QH}xf32>
++  %o_view = buffer.view %o[%zero] : buffer -> view<[%tokens]x{QH * D}xf32>
++  scf.for %i = [%lane to %cqd step %c256] {{
++    %bi = index.assume %i [range(%i, 0, {QH * D - 1})] : index
++    %h_value = index.div %bi, %cd : index
++    %h = index.assume %h_value [range(%h_value, 0, {QH - 1})] : index
++    %g = view.load %gh_view[%token, %h] : view<[%tokens]x{QH}xf32> -> f32
++    %sg = scalar.logisticf<afn> %g : f32
++    %ov = view.load %o_view[%token, %bi] : view<[%tokens]x{QH * D}xf32> -> f32
++    %r = scalar.mulf %ov, %sg : f32
++    view.store %r, %o_view[%token, %bi] : f32, view<[%tokens]x{QH * D}xf32>
++  }}
++  kernel.return
++}}
++""")
++    if FCN:
++        T.append(f"""
++// Optional per-target-layer norm on the tapped features before fc (fc_norm.weight [H, NT], F32,
++// llama.cpp dflash.cpp fc_norm): features[t, s, :] = rmsnorm(features[t, s, :]) * fc_norm[:, s].
++// One workgroup per (token, tap); the weight column s is contiguous (ggml ne = [H, NT]).
++kernel.def export("g_dfl_fc_norm") @g_dfl_fc_norm(%tokens: index) {{
++  %cnt = index.constant {NT} : index
++  %c256 = index.constant 256 : index
++  %c1 = index.constant 1 : index
++  kernel.launch.config workgroups(%tokens, %cnt, %c1) workgroup_size(%c256, %c1, %c1) : index
++}} launch(%tokens_arg: index, %features: buffer, %w: buffer) {{
++  %tokens = index.assume %tokens_arg [range(%tokens_arg, 1, 8192)] : index
++  %token_id = kernel.workgroup.id<x> : index
++  %token = index.assume %token_id [lt(%token_id, %tokens)] : index
++  %slot_id = kernel.workgroup.id<y> : index
++  %slot = index.assume %slot_id [range(%slot_id, 0, {NT - 1})] : index
++  %lane_id = kernel.workitem.id<x> : index
++  %lane = index.assume %lane_id [range(%lane_id, 0, 255)] : index
++  %groups = index.constant {HG} : index
++  %active = index.cmp ult, %lane, %groups : index
++  %zero = index.constant 0 : offset
++  %c0 = index.constant 0 : index
++  %zero_f = scalar.constant 0.0 : f32
++  %zero32 = vector.splatf 0.0 : vector<32xf32>
++  %count = scalar.constant {float(H)!r} : f32
++  %eps = scalar.constant {EPS!r} : f32
++  %f_view = buffer.view %features[%zero] : buffer -> view<[%tokens]x{NT}x{HG}x32xf32>
++  %w_view = buffer.view %w[%zero] : buffer -> view<{NT}x{HG}x32xf32>
++  %xv = scf.if %active -> (vector<32xf32>) {{
++    %bl = index.assume %lane [range(%lane, 0, {HG - 1})] : index
++    %v = vector.load %f_view[%token, %slot, %bl, %c0] : view<[%tokens]x{NT}x{HG}x32xf32> -> vector<32xf32>
++    scf.yield %v : vector<32xf32>
++  }} else {{
++    scf.yield %zero32 : vector<32xf32>
++  }}
++  %sq = vector.mulf %xv, %xv : vector<32xf32>
++  %local = vector.reduce<addf> %sq, %zero_f : vector<32xf32>, f32
++  %sum = kernel.workgroup.reduce<addf> %local : f32
++  %mean = scalar.divf %sum, %count : f32
++  %stable = scalar.addf %mean, %eps : f32
++  %inv = scalar.rsqrtf %stable : f32
++  %invs = vector.splat %inv : vector<32xf32>
++  scf.if %active {{
++    %bl = index.assume %lane [range(%lane, 0, {HG - 1})] : index
++    %wv = vector.load %w_view[%slot, %bl, %c0] : view<{NT}x{HG}x32xf32> -> vector<32xf32>
++    %n = vector.mulf %xv, %invs : vector<32xf32>
++    %o = vector.mulf %n, %wv : vector<32xf32>
++    vector.store %o, %f_view[%token, %slot, %bl, %c0] : vector<32xf32>, view<[%tokens]x{NT}x{HG}x32xf32>
++  }}
++  kernel.return
++}}
++""")
+     # ---- attention: one workgroup per (block token, query head); 8 waves split the keys, each lane owns D/32 dims
+     DPL = D // 32
+     vt = f"vector<{DPL}xf32>"
+@@ -1653,8 +1754,9 @@
+ def context_params(g):
+     """The drafter's context projections, declared in one order in warm and propose (shared placement)."""
+     out = []
++    kn = [("attn_k_norm.weight", "dkn")] if g["dflash"].get("qk_norm") else []
+     for l in range(g["dflash"]["layers"]):
+-        for n, s in (("attn_k.weight", "dk"), ("attn_v.weight", "dv"), ("attn_k_norm.weight", "dkn")):
++        for n, s in (("attn_k.weight", "dk"), ("attn_v.weight", "dv")) + tuple(kn):
+             out.append(f"  %{s}_{l} = " + _w("%w_ctx", f"blk.{l}.{n}", g) + "\n")
+     return "".join(out)
+ 
+@@ -1666,6 +1768,13 @@
+     QD, KD, FFd = F["heads"] * F["head_dim"], F["kv_heads"] * F["head_dim"], F["ffn"]
+     lin, dfmt, dsize = g["lin"], g["dfmt"], g["dsize"]
++    lin_mv = g["lin_mv"]   # matvec-only linear for tiny output widths (n < 64, the GEMM kernels' minimum)
+     tensors = F["tensors"]
++    act = F.get("act")
++    if act == "gelu":   # the draft FFN reuses the trunk's swiglu matvec/GEMM kernels, whose gate act is the
++        assert g.get("ffn_act") == "gelu", \
++            "dflash hidden_activation gelu needs the trunk's GEGLU kernels (cfg ffn_act must be gelu too)"
++    elif act not in (None, "silu"):
++        raise SystemExit(f"dflash hidden_activation {act!r}: only silu (trunk swiglu) or gelu (trunk geglu) supported")
+     MR = g["MROPE"]
+     rpos = "%rinfo" if MR else "%info"
+     SPLIT = split_enabled(F)
+@@ -1720,7 +1828,8 @@
+     def scaled(name, width_ssa):
+         return f"  scf.if %gemm {{\n    kernel.launch @g_row_scale_f16[%t](%t, {width_ssa}, %{name}, %s_{name}, %{name}16) : [index](index, index, buffer, buffer, buffer)\n  }}\n"
+ 
+-    WD = {"%nH": H, "%nDQ": QD, "%nDKV": KD, "%nDF": FFd}   # the output widths of the symbols defined above (lin width=)
++    WD = {"%nH": H, "%nDQ": QD, "%nDKV": KD, "%nDF": FFd, "%nQG": F["heads"]}   # the output widths of the symbols defined above (lin width=)
++    ghb = buf("dgh", F["heads"]) if F.get("attn_gate") else ""   # the per-head gate logits buffer (propose)
+ 
+     def L(fmt_name, x, w, y, k_ssa, n_ssa, kval, mode="store", w2=None):
+         return "  " + lin(dfmt(fmt_name), f"%{x}", f"%s_{x}", (w, w2) if mode == "swiglu" else w, dsize(fmt_name), f"%{y}", k_ssa, n_ssa, kval, mode, width=WD[n_ssa]) + "\n"
+@@ -1732,6 +1841,11 @@
+             return "  " + g["lin2"](dfmt(ka), f"%{x}", f"%s_{x}", f"%dk_{l}", f"%dv_{l}", dsize(ka), "%k", "%v", "%nH", "%nDKV", H, width=KD) + "\n"
+         return L(ka, x, f"%dk_{l}", "k", "%nH", "%nDKV", H) + L(va, x, f"%dv_{l}", "v", "%nH", "%nDKV", H)
+ 
++    fcn = ""
++    if F.get("fc_norm"):
++        fcn = (f'  %w_fcn = {_w("%w_enc", "fc_norm.weight", g)}\n'
++               f'  kernel.launch @g_dfl_fc_norm[%t](%t, %features, %w_fcn) : [index](index, buffer, view<{H * NT}xf32>)\n')
++
+     # ---- warm
+     warm = [f"""
+ // DFlash catch-up: context K/V of every draft layer at each committed position, from the captured target
+@@ -1749,12 +1863,13 @@
+   kernel.launch @g_token_info[%t](%t, %spans, %metadata, %info) : [index](index, index, buffer, buffer)
+ {rinfo("%c0")}  %w_fc = {_w("%w_enc", "fc.weight", g)}
+   %w_encn = {_w("%w_enc", "enc.output_norm.weight", g)}
+-{scaled("features", "%nFEAT")}{L("fc.weight", "features", "%w_fc", "x", "%nFEAT", "%nH", NT * H)}  kernel.launch @g_spec_rmsnorm[%t](%t, %x, %w_encn, %h) : [index](index, buffer, view<{H}xf32>, buffer)
++{fcn}{scaled("features", "%nFEAT")}{L("fc.weight", "features", "%w_fc", "x", "%nFEAT", "%nH", NT * H)}  kernel.launch @g_spec_rmsnorm[%t](%t, %x, %w_encn, %h) : [index](index, buffer, view<{H}xf32>, buffer)
+ {scaled("h", "%nH")}"""]
+     for l in range(NB):
++        kna, knt = (f"%dkn_{l}, ", f"view<{F['head_dim']}xf32>, ") if F.get("qk_norm") else ("", "")
+         warm.append(KV(f"blk.{l}.", "h", l)
+                     + f"  %dl_{l} = index.constant {l} : index\n"
+-                    f"  kernel.launch @g_dfl_kv_store[%t](%t, %dl_{l}, %context, %pool, %k, %v, %dkn_{l}, %info, %origins, %arena{', %rinfo' if MR else ''}) : [index](index, index, index, index, buffer, buffer, view<{F['head_dim']}xf32>, buffer, buffer, buffer{', buffer' if MR else ''})\n")
++                    + f"  kernel.launch @g_dfl_kv_store[%t](%t, %dl_{l}, %context, %pool, %k, %v, {kna}%info, %origins, %arena{', %rinfo' if MR else ''}) : [index](index, index, index, index, buffer, buffer, {knt}buffer, buffer, buffer{', buffer' if MR else ''})\n")
+     warm.append("  command.return\n}\n")
+     warm = "".join(warm)
+ 
+@@ -1778,7 +1893,8 @@
+ // DFlash proposals: the drafter runs [anchor, <mask> x {BS - 1}] blocks for the PROPOSE spans and publishes
+ // draft_depth tokens per block into the verifier's input slots.
+ command.def public @llm_dflash_propose() launch(%w_embed: buffer, {head_root}%w_draft: buffer, %w_ctx: buffer{phead_root}, %epoch: buffer, %target_tokens: buffer, %origins: buffer, %arena: buffer) {{
+-{common}{context_params(g)}  %epoch_spans = config.get @llm.epoch_spans : index
++{common}{context_params(g)}  %nQG = index.constant {F["heads"]} : index   // per-head gate logits width
++  %epoch_spans = config.get @llm.epoch_spans : index
+   %epoch_tokens = config.get @llm.epoch_tokens : index
+   %width = config.get @llm.width : index
+   %depth = index.sub %width, %c1 : index
+@@ -1795,7 +1911,7 @@
+   %row_cap = index.mul %spans, %depth : index
+   %row_words = index.scale %row_cap, %c4_o : index, offset -> offset
+   %proposals = buffer.alloca<global> align(256) %row_words : buffer
+-{buf("x", H)}{buf("h", H, True)}{buf("y", H)}{buf("q", QD)}{buf("k", KD)}{buf("v", KD)}{buf("o", QD, True)}{buf("f", FFd, True)}  %info_bytes = index.constant 16 : offset
++{buf("x", H)}{buf("h", H, True)}{buf("y", H)}{buf("q", QD)}{buf("k", KD)}{buf("v", KD)}{buf("o", QD, True)}{buf("f", FFd, True)}{ghb}  %info_bytes = index.constant 16 : offset
+   %info_size = index.scale %t, %info_bytes : index, offset -> offset
+   %info = buffer.alloca<global> align(256) %info_size : buffer
+ {split_bufs}  %chunks_c = index.constant {g["CHUNKS"]} : index
+@@ -1819,10 +1935,16 @@
+     for l in range(NB):
+         b = f"blk.{l}."
+         w = lambda n, root="%w_draft": _w(root, b + n, g)
++        qna, qnt = (f", %dqn_{l}", f", view<{F['head_dim']}xf32>") if F.get("qk_norm") else ("", "")
++        kna, knt = (f", %dkn_{l}", f", view<{F['head_dim']}xf32>") if F.get("qk_norm") else ("", "")
++        src = "h"
++        gate = ("  " + lin_mv(dfmt(b + "attn_gate.weight"), f"%{src}", f"%dgate_{l}", dsize(b + "attn_gate.weight"), "%dgh", "%nQG", H) + "\n"
++                + f"  kernel.launch @g_dfl_gate[%t](%t, %dgh, %o) : [index](index, buffer, buffer)\n") if F.get("attn_gate") else ""
++        qn = f"  %dqn_{l} = {w('attn_q_norm.weight')}\n" if F.get("qk_norm") else ""
++        gt = f"  %dgate_{l} = {w('attn_gate.weight')}\n" if F.get("attn_gate") else ""
+         T = [f"  // ---- draft layer {l}\n",
+-             f"  %dqn_{l} = {w('attn_q_norm.weight')}\n  %dq_{l} = {w('attn_q.weight')}\n  %do_{l} = {w('attn_output.weight')}\n"
++             qn + gt + f"  %dq_{l} = {w('attn_q.weight')}\n  %do_{l} = {w('attn_output.weight')}\n"
+              f"  %dfn_{l} = {w('ffn_norm.weight')}\n  %dg_{l} = {w('ffn_gate.weight')}\n  %du_{l} = {w('ffn_up.weight')}\n  %dd_{l} = {w('ffn_down.weight')}\n"]
+-        src = "h"
+         if conv:
+             T.append(f"  %dacp_{l} = {w('attn_conv_proj.weight')}\n  %dacb_{l} = {w('attn_conv_base')}\n"
+                      f"  %dfcp_{l} = {w('ffn_conv_proj.weight')}\n  %dfcb_{l} = {w('ffn_conv_base')}\n")
+@@ -1833,12 +1955,12 @@
+                  + L(b + "attn_q.weight", src, f"%dq_{l}", "q", "%nH", "%nDQ", H)
+                  + KV(b, src, l)
+                  + f"""  %dl_{l} = index.constant {l} : index
+-  kernel.launch @g_dfl_q_prep[%t](%t, %q, %dqn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
+-  kernel.launch @g_dfl_block_kv[%t](%t, %k, %dkn_{l}, {rpos}) : [index](index, buffer, view<{F['head_dim']}xf32>, buffer)
++  kernel.launch @g_dfl_q_prep[%t](%t, %q{qna}, {rpos}) : [index](index, buffer{qnt}, buffer)
++  kernel.launch @g_dfl_block_kv[%t](%t, %k{kna}, {rpos}) : [index](index, buffer{knt}, buffer)
+ """ + (f"""  kernel.launch @g_dfl_ctx_split[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %origins, %arena, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+   kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o, %dpacc, %dpml) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+ """ if SPLIT else f"""  kernel.launch @g_dfl_attention[%t](%t, %spans, %dl_{l}, %context, %pool, %metadata, %info, %q, %k, %v, %origins, %arena, %o) : [index](index, index, index, index, index, buffer, buffer, buffer, buffer, buffer, buffer, buffer, buffer)
+-""") + scaled("o", "%nDQ") + L(b + "attn_output.weight", "o", f"%do_{l}", "y", "%nDQ", "%nH", QD))
++""") + gate + scaled("o", "%nDQ") + L(b + "attn_output.weight", "o", f"%do_{l}", "y", "%nDQ", "%nH", QD))
+         if conv:
+             T.append(f"  kernel.launch @g_dfl_conv[%t](%t, %spans, %branch1, %one_i32, %metadata, %info, %y, %dyn, %dacb_{l}, %x) : [index](index, index, index, i32, buffer, buffer, buffer, buffer, view<{2 * conv['taps'] * H}xf32>, buffer)\n"
+                      f"  kernel.launch @g_dfl_add_norm[%t](%t, %zero_i32, %y, %x, %dfn_{l}, %h) : [index](index, i32, buffer, buffer, view<{H}xf32>, buffer)\n"
+--- a/gen_llm.py
++++ b/gen_llm.py
+@@ -8322,6 +8322,7 @@
+     if gen_draft.enabled():   # before the kernel list is emitted: these programs record mv / GEMM variants too
+         head_name = "output.weight" if "output.weight" in TENS else "token_embd.weight"
+         gfacts = dict(H=H, HG=HG, EPS=EPS, D=D, KD=KVH * D, QK_NORM=QK_NORM, VISION=bool(VISION), MROPE=bool(MROPE),
++                     ffn_act=CFG.get("ffn_act"), lin_mv=lin_mv,
+                       GDN=GDN, NG=len(RECUR), gdn_layers=[(i, n) for n, i in enumerate(sorted(RECUR))],
+                       head_name=head_name, head_size=tensor_bytes(head_name), esize=tensor_bytes("token_embd.weight"),
+                       prologue=MODEL_PARTS.get("prologue"), layer_text=MODEL_PARTS.get("layer_text"), lin=lin, lin2=lin2, pair_kv=PAIR_PROJ in ("1", "kv"),

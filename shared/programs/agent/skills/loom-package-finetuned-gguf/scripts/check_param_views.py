@@ -6,9 +6,13 @@ a package built for another quant layout fails it. Two modes:
     check_param_views.py MODEL.gguf PROGRAM.loom [PROGRAM.loom ...]   # one GGUF against program file(s)
     check_param_views.py --pkg PKG_DIR                               # every parameter file listed in
         PKG_DIR/model.json (variants.<v>.services.<s>.parameters.<scope>.files, format "gguf": the text
-        GGUF under "model" and the vision mmproj under "vision") against every program/*.loom and
-        gen/*.loom that binds it; each program file is matched to the parameter file whose tensor
-        names it binds, and every tensor of every parameter file must be bound with a matching size.
+        GGUF under "model", the vision mmproj under "vision", the speculative drafter under "draft")
+        against every program/*.loom and gen/*.loom that binds it. One program file may bind
+        tensors of several parameter files at once (a drafted package's program/llm.loom binds the
+        model GGUF and the drafter GGUF), so each binding is assigned to every parameter file that
+        contains its tensor name; every tensor of every parameter file must be bound with a
+        matching size, except the draft scope's UNBOUND_OK (the DSpark confidence head, read only
+        with --spec-draft-p-min > 0).
 Uses the gguf package when importable (exact n_bytes), else parses the header with struct.
 Standard library only otherwise; no GPU, no tensor data read."""
 import glob
@@ -17,8 +21,16 @@ import os
 import re
 import sys
 
-VIEW_RE = re.compile(r'command\.parameter\s+%\w+,\s*"([^"]+)"\s*:\s*view<(\d+)x(i8|f32|bf16|f16)>')
+VIEW_RE = re.compile(r'command\.parameter\s+(%\w+),\s*"([^"]+)"\s*:\s*view<(\d+)x(i8|f32|bf16|f16)>')
 VIEW_BYTES = {"i8": 1, "f32": 4, "bf16": 2, "f16": 2}
+# Drafter tensors no program binds, by design: the DSpark confidence head (conf_proj.*) only truncates drafts
+# under llama.cpp's --spec-draft-p-min > 0; production runs --draft-p-min 0, so Loom ignores it (loom-kb
+# topic speculative, "DSpark (Markov head)"). loom-serve only checks the tensors a program binds.
+UNBOUND_OK = {"conf_proj.weight", "conf_proj.bias"}
+# Parameter roots bound through a load-time weight policy, not straight from the GGUF entry: the proposals'
+# Q4_0 copy of the target head (draft/prep_weights.py head_weights.loom). Their view size is the prepared
+# tensor's, not the GGUF entry's, so only the tensor name is checked against the parameter file.
+PREPARED_ROOTS = {"%w_phead"}
 
 
 def gguf_tensor_bytes(path):
@@ -86,11 +98,20 @@ def _gguf_tensor_bytes_stdlib(path):
 def program_views(path):
     """{tensor name: bound view bytes} for every command.parameter line in one program file."""
     out = {}
+    for root, views in program_views_by_root(path).items():
+        out.update(views)
+    return out
+
+
+def program_views_by_root(path):
+    """{parameter root: {tensor name: bound view bytes}} for every command.parameter line in one program file."""
+    out = {}
     with open(path, encoding="utf-8") as f:
         for line in f:
             m = VIEW_RE.search(line)
             if m:
-                out[m.group(1)] = int(m.group(2)) * VIEW_BYTES[m.group(3)]
+                root, name, n, unit = m.group(1), m.group(2), int(m.group(3)), m.group(4)
+                out.setdefault(root, {})[name] = n * VIEW_BYTES[unit]
     return out
 
 
@@ -151,25 +172,50 @@ def main():
                           + glob.glob(os.path.join(pkg, "gen", "*.loom")))
         bad, checked, bound = 0, 0, {}
         for prog in programs:
-            views = program_views(prog)
-            if not views:
+            by_root = program_views_by_root(prog)
+            if not by_root:
                 continue
             rel = os.path.relpath(prog, pkg)
-            # the parameter file this program binds: the one whose tensor names cover the bindings
-            best = max(tables, key=lambda t: len(set(views) & set(t[2])))
-            overlap = len(set(views) & set(best[2]))
-            if overlap != len(views):
-                print(f"{rel}: {len(views) - overlap} binding(s) in no parameter file "
-                      f"(best scope '{best[0]}' covers {overlap}/{len(views)})")
-                bad += 1
-                continue
-            bound.setdefault(best[0], set()).update(views)
-            bad += check_pair(best[2], views, f"scope '{best[0]}' {os.path.basename(best[1])}", rel)
-            checked += len(best[2])
+            # one program file may bind tensors of several parameter files (a drafted package's llm.loom
+            # binds the model GGUF under %weights/%w_embed and the drafter GGUF under %w_draft/%w_ctx/%w_enc):
+            # resolve each root to the parameter file whose tensor table covers all names bound under it
+            for root, views in sorted(by_root.items()):
+                covering = [t for t in tables if set(views) <= set(t[2])]
+                if not covering:
+                    print(f"{rel}: root {root}: {len(views)} binding(s) in no parameter file "
+                          f"({sorted(set(views) - set().union(*[set(t[2]) for t in tables]))[:3]}...)")
+                    bad += 1
+                    continue
+                if len(covering) > 1:   # several files cover the names: the one whose sizes match wins
+                    exact = [t for t in covering if all(t[2][n] == b for n, b in views.items())]
+                    covering = exact or covering
+                scope, path, tensors = covering[0]
+                for name, nbytes in sorted(views.items()):
+                    if name not in tensors:
+                        print(f"{rel}: root {root} binds a tensor the '{scope}' file lacks: {name}")
+                        bad += 1
+                    elif root in PREPARED_ROOTS:
+                        print(f"{rel}: root {root} binds {name} as a load-time prepared copy "
+                              f"(view {nbytes} != gguf entry {tensors[name]}); name check only")
+                    elif tensors[name] != nbytes:
+                        print(f"SIZE MISMATCH: {name}: {rel} root {root} view {nbytes} != "
+                              f"scope '{scope}' {os.path.basename(path)} entry {tensors[name]}")
+                        bad += 1
+                    else:
+                        bound.setdefault(scope, {})[name] = nbytes
         for scope, path, tensors in tables:
-            if scope not in bound:
+            v = bound.get(scope, {})
+            missing = set(tensors) - set(v)
+            skipped = {n for n in missing if scope == "draft" and n in UNBOUND_OK}
+            for n in sorted(skipped):
+                print(f"parameter scope 'draft': {n} not bound (known-unused drafter tensor, see UNBOUND_OK)")
+            for n in sorted(missing - skipped):
+                print(f"MISSING in programs: scope '{scope}' {n} ({os.path.basename(path)} {tensors[n]} bytes)")
+                bad += 1
+            if not v:
                 print(f"parameter scope '{scope}' ({os.path.basename(path)}): no program binds its tensors")
                 bad += 1
+            checked += len(tensors)
         print(f"--pkg mode: {len(params)} gguf parameter file(s), {checked} tensors checked: {bad} problems")
         sys.exit(1 if bad else 0)
 
