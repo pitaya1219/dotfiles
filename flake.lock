@@ -164,11 +164,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797414674,
-        "narHash": "sha256-thQ5ByiHf5zinfMJowaRq2KdJ9BIi/bqYUQ6l2/ZwkY=",
+        "lastModified": 1797631142,
+        "narHash": "sha256-c9rrvbLgGgexQwot/5DPVymKy+qTZk0YuGo+g38OV9I=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "e101d9a9c6366e12006d2e540d8491b6396fe568",
+        "rev": "6249d08823f93dc35cb6fdfaeab58acce9de216a",
         "type": "github"
       },
       "original": {
@@ -182,11 +182,11 @@
         "nixpkgs": "nixpkgs"
       },
       "locked": {
-        "lastModified": 1797530941,
-        "narHash": "sha256-5F4UchCVsc2JhtE5lez9mRxHkHG7hyFgdb2Z/olsWMQ=",
+        "lastModified": 1797561508,
+        "narHash": "sha256-6VpUvhSfF6MeKQW07qbzqvrj/+BoTU1AtxLHcqyCrWs=",
         "ref": "main",
-        "rev": "1f8159fe3eba8c4f0ee3d7b1de762a2a775d3e29",
-        "revCount": 1351,
+        "rev": "593818747e4235285f2d401f1724c11786088207",
+        "revCount": 1364,
         "submodules": true,
         "type": "git",
         "url": "https://git.pitaya.f5.si/pitaya1219/homelab.git"
@@ -208,11 +208,11 @@
       },
       "locked": {
         "dir": "apps/knowledge/logseq",
-        "lastModified": 1797530941,
-        "narHash": "sha256-R2BgOAjzkC+9iZbXRwNxdERvTYmF8yTCSV56/RjrzzQ=",
+        "lastModified": 1797561508,
+        "narHash": "sha256-q+Rrv38x3t1KFsdKAtg6BbSCVvTL/Vw+mdZVRmNLqL4=",
         "ref": "main",
-        "rev": "1f8159fe3eba8c4f0ee3d7b1de762a2a775d3e29",
-        "revCount": 1351,
+        "rev": "593818747e4235285f2d401f1724c11786088207",
+        "revCount": 1364,
         "type": "git",
         "url": "https://git.pitaya.f5.si/pitaya1219/homelab.git?dir=apps/knowledge/logseq"
       },
@@ -328,11 +328,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797437764,
-        "narHash": "sha256-uXzoHmLzVUYS/7Q3vt+3KKvh5Ldli6KK6kWO3so3T2Q=",
+        "lastModified": 1797638565,
+        "narHash": "sha256-wdMI/NoIWAL1HpnANVq340YNLuHgFk9qZ2KKDzAmNY4=",
         "owner": "nix-community",
         "repo": "neovim-nightly-overlay",
-        "rev": "a41fe949b14ae8c03d78fc6fe763c4779770ee26",
+        "rev": "fcd136ab1c40c4730750f6318b07c40407f6c417",
         "type": "github"
       },
       "original": {
@@ -344,11 +344,11 @@
     "neovim-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1797378239,
-        "narHash": "sha256-KgEo74hKGLGx8hzhxPBEDpyaSsPPJnQU7Gvcgkk3sRU=",
+        "lastModified": 1797615338,
+        "narHash": "sha256-jIMbx5GlXFAkZm6VZxHkPf6cpVbL3x6/THc99NPd2hs=",
         "owner": "neovim",
         "repo": "neovim",
-        "rev": "49ae75e26a6fe98bcd912fb0a88862add099942a",
+        "rev": "feaccca8797199199ce4297a538e967578acbe91",
         "type": "github"
       },
       "original": {
@@ -364,11 +364,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797523256,
-        "narHash": "sha256-nuK4XrNvfyWefoR3RhMhUdgW3PVtHqvVuNsriI3bDhM=",
+        "lastModified": 1797627656,
+        "narHash": "sha256-f1y6h4bf14d5NWDjZH4wmFc3UEvhcX0rBP8GyOKpcFY=",
         "owner": "ryoppippi",
         "repo": "nix-claude-code",
-        "rev": "18ea985e2abb42197dbfd2663660cb6e92a19492",
+        "rev": "f1f389bd786dd5e2c55a831d2cb5a59bccdf80be",
         "type": "github"
       },
       "original": {
