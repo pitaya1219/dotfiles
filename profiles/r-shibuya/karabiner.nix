@@ -23,10 +23,10 @@ in
     enable = true;
     rules = [
       {
-        description = "KiWear Ring: iTerm では音量キーを page up/down に";
+        description = "KiWear Ring: iTerm では音量キーを page down/up に";
         manipulators = [
-          (consumerToKey [ kiwearRing iterm ] "volume_increment" "page_up")
-          (consumerToKey [ kiwearRing iterm ] "volume_decrement" "page_down")
+          (consumerToKey [ kiwearRing iterm ] "volume_increment" "page_down")
+          (consumerToKey [ kiwearRing iterm ] "volume_decrement" "page_up")
         ];
       }
     ];
