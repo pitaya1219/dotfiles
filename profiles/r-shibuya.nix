@@ -84,8 +84,6 @@ let
           nextcloud_password_cmd = "passage show logseq-assets/nextcloud/ryu/password";
         };
 
-        # 右Command 単独押しで voice-in をトグルする Karabiner ルールを配置する
-        # (置くだけでは効かない。Karabiner の GUI で一度だけ有効化する)。
         # 送出するのは常駐プロセスだけで、ホットキーが叩く --toggle は socket に
         # 書くクライアントなので、ホットキー側にアクセシビリティ許可は要らない。
         voiceIn.karabiner.enable = true;
@@ -191,6 +189,7 @@ let
         ../shared/programs/mtg-minutes.nix
         ../shared/programs/browse.nix
         ../shared/programs/outvol.nix
+        ./r-shibuya/karabiner.nix
         ../shared/programs/obs.nix
         ((import ../lib/taskfile-overrides.nix { inherit lib pkgs; }).forProfile "r-shibuya")
         ../shared/programs/bash.nix

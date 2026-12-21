@@ -147,37 +147,36 @@ let
   karabinerHold = cfg.voiceIn.karabiner.mode == "hold";
 
   karabinerRule = {
-    title = "voice-in (ローカル音声入力)";
-    rules = [{
-      description = "${lib.concatStringsSep " + " karabinerKeys} "
-        + (if karabinerHold
-           then "を押している間だけ voice-in で音声入力"
-           else "同時押しで voice-in をトグル");
-      manipulators = [
-        ({
-          type = "basic";
-          from = {
-            simultaneous = map (k: { key_code = k; }) karabinerKeys;
-            simultaneous_options = {
-              detect_key_down_uninterruptedly = true;
-              key_down_order = "insensitive";
-              key_up_order = "insensitive";
-            };
-            modifiers.optional = [ "any" ];
+    description = "${lib.concatStringsSep " + " karabinerKeys} "
+      + (if karabinerHold
+         then "を押している間だけ voice-in で音声入力"
+         else "同時押しで voice-in をトグル");
+    manipulators = [
+      ({
+        type = "basic";
+        from = {
+          simultaneous = map (k: { key_code = k; }) karabinerKeys;
+          simultaneous_options = {
+            detect_key_down_uninterruptedly = true;
+            key_down_order = "insensitive";
+            key_up_order = "insensitive";
           };
-          to = [{
-            shell_command = "${voiceInBin} ${if karabinerHold then "--arm" else "--toggle"}";
-          }];
-          parameters."basic.simultaneous_threshold_milliseconds" =
-            cfg.voiceIn.karabiner.simultaneousThresholdMs;
-        } // lib.optionalAttrs karabinerHold {
-          to_after_key_up = [{ shell_command = "${voiceInBin} --stop"; }];
-        })
-      ];
-    }];
+          modifiers.optional = [ "any" ];
+        };
+        to = [{
+          shell_command = "${voiceInBin} ${if karabinerHold then "--arm" else "--toggle"}";
+        }];
+        parameters."basic.simultaneous_threshold_milliseconds" =
+          cfg.voiceIn.karabiner.simultaneousThresholdMs;
+      } // lib.optionalAttrs karabinerHold {
+        to_after_key_up = [{ shell_command = "${voiceInBin} --stop"; }];
+      })
+    ];
   };
 in
 {
+  imports = [ ./karabiner.nix ];
+
   options.programs.mtg-minutes = {
     enable = lib.mkEnableOption "mtg-minutes meeting transcription & minutes toolkit (macOS)";
 
@@ -225,8 +224,7 @@ in
 
       karabiner = {
         enable = lib.mkEnableOption ''
-          voice-in をトグルする Karabiner ルールを配置する。置くだけでは効かず、
-          Karabiner の GUI で一度だけ有効化する必要がある
+          voice-in をトグルする Karabiner ルールを karabiner.json に書き込む
         '';
 
         keys = lib.mkOption {
@@ -287,19 +285,11 @@ in
     // {
       ".cache/mtg-minutes/models/reazonspeech".source = reazonspeech;
       ".cache/mtg-minutes/models/silero_vad.onnx".source = liveVadModel;
-    }
-    # Karabiner's complex_modifications are files dropped in assets/ and then
-    # enabled from the GUI. karabiner.json itself is rewritten by the app, so it
-    # cannot be a symlink (read-only makes every GUI change fail).
-    #
-    # Only the template belongs here; enabling happens in the GUI under
-    # Complex Modifications > Add predefined rule. That copies the contents into
-    # karabiner.json, so changing keys and switching leaves the enabled copy
-    # stale - after changing the rule it has to be re-added in the GUI. This
-    # declaration alone does not take effect.
-    // lib.optionalAttrs cfg.voiceIn.karabiner.enable {
-      ".config/karabiner/assets/complex_modifications/voice-in.json".source =
-        jsonFormat.generate "karabiner-voice-in.json" karabinerRule;
+    };
+
+    programs.karabiner = lib.mkIf cfg.voiceIn.karabiner.enable {
+      enable = true;
+      rules = [ karabinerRule ];
     };
 
     # config.json を宣言管理(read-only symlink)。秘密はコマンド経由なので含まない。

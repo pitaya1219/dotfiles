@@ -2,7 +2,6 @@
 
 let
   cfg = config.programs.outvol;
-  jsonFormat = pkgs.formats.json { };
 
   outvol = pkgs.swiftPackages.stdenv.mkDerivation {
     pname = "outvol";
@@ -58,21 +57,20 @@ let
   } action;
 
   karabinerRule = {
-    title = "outvol (multi-output volume)";
-    rules = [{
-      description = "音量キーを outvol に渡す(複数出力装置でも音量を変えられる)";
-      manipulators = [
-        (functionKey "f12" "up")
-        (functionKey "f11" "down")
-        (functionKey "f10" "mute")
-        (consumerKey "volume_increment" "up")
-        (consumerKey "volume_decrement" "down")
-        (consumerKey "mute" "mute")
-      ];
-    }];
+    description = "音量キーを outvol に渡す(複数出力装置でも音量を変えられる)";
+    manipulators = [
+      (functionKey "f12" "up")
+      (functionKey "f11" "down")
+      (functionKey "f10" "mute")
+      (consumerKey "volume_increment" "up")
+      (consumerKey "volume_decrement" "down")
+      (consumerKey "mute" "mute")
+    ];
   };
 in
 {
+  imports = [ ./karabiner.nix ];
+
   options.programs.outvol = {
     enable = lib.mkEnableOption ''
       outvol, which adjusts the volume of each sub-device of a multi-output
@@ -80,19 +78,17 @@ in
     '';
 
     karabiner.enable = lib.mkEnableOption ''
-      a Karabiner rule that sends the volume keys to outvol. Dropping it in
-      place is not enough: enable it once from the Karabiner GUI
+      a Karabiner rule that sends the volume keys to outvol
     '';
   };
 
   config = lib.mkIf cfg.enable {
     home.packages = [ outvol ];
 
-    # Enabling from the GUI copies the rule into karabiner.json, so after a
-    # change here the rule has to be removed and added again there.
-    home.file = lib.mkIf cfg.karabiner.enable {
-      ".config/karabiner/assets/complex_modifications/outvol.json".source =
-        jsonFormat.generate "karabiner-outvol.json" karabinerRule;
+    # Last, so rules that narrow the volume keys to an app or device win.
+    programs.karabiner = lib.mkIf cfg.karabiner.enable {
+      enable = true;
+      rules = lib.mkAfter [ karabinerRule ];
     };
   };
 }
