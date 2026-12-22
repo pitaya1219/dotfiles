@@ -26,24 +26,34 @@ This skill deletes that directory once the session is complete.
 
 Deletes the current session directory (`session-{SESSION_UUID}`) after user confirmation.
 
+## Procedure
+
+1. Resolve the session directory from the current working directory and list its contents (below).
+2. Ask the user in the conversation whether to delete it, naming the full path and what it holds. End the message with that question, and do not delete before they answer. The Bash tool has no stdin, so a `read` prompt in the script would see end-of-file instead of an answer.
+3. After approval, run the deletion (below).
+
+The current directory may be the session directory itself or any directory below it, such as a clone of a repository. The session directory is found from the path, so do not `cd ..` a fixed number of times.
+
 ## Safety Check
 
-The session directory name must match `session-{UUID}`. Any other directory name causes an immediate abort.
+The path must be `~/agent-sessions/session-{UUID}` (or below it). Any other location aborts.
 
 ```bash
-# Determine session directory name (run from within the session directory)
-cd ..
-SESSION_DIR=$(basename "$(pwd)")
-
-[[ "$SESSION_DIR" =~ ^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || {
-  echo "ERROR: Not a valid session directory: $SESSION_DIR"
+ROOT=$(cd ~/agent-sessions && pwd -P)
+[[ "$(pwd -P)" =~ ^"$ROOT"/(session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$) ]] || {
+  echo "ERROR: Not inside a session directory: $(pwd -P)"
   exit 1
 }
-
-# Confirm with user before deleting
-read -p "Delete session directory $SESSION_DIR? [y/N]: " ans
-[[ "$ans" != "y" && "$ans" != "Y" ]] && echo "Skipped." && exit 0
-
-rm -rf "$SESSION_DIR"
-echo "Deleted: $SESSION_DIR"
+SESSION_DIR="$ROOT/${BASH_REMATCH[1]}"
+ls -A "$SESSION_DIR"
 ```
+
+## Deletion
+
+Run only after the user approved. Leave the directory first, so the shell is not deleted from under itself.
+
+```bash
+cd "$ROOT" && rm -rf -- "$SESSION_DIR" && echo "Deleted: $SESSION_DIR"
+```
+
+Run both blocks in one Bash call, since variables do not persist between calls.
