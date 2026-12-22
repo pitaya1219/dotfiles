@@ -140,6 +140,11 @@ def push(path, entry):
     tmp.replace(path)
 
 
+def log(directory, text):
+    with open(directory / "watch.log", "a") as handle:
+        handle.write(f"{time.strftime('%H:%M:%S')} {text}\n")
+
+
 def watch(sock_path):
     directory = state_dir(sock_path)
     directory.mkdir(parents=True, exist_ok=True)
@@ -176,14 +181,20 @@ def watch(sock_path):
             if message.get("event") is None:
                 continue
             if message["event"] == "tab_closed":
-                entry = tabs.pop(message["data"].get("tab_id"), None)
-                if entry and not is_mirror_tab(entry):
+                tab_id = message["data"].get("tab_id")
+                entry = tabs.pop(tab_id, None)
+                if entry is None:
+                    log(directory, f"{tab_id} closed: not in the cache, nothing to restore")
+                elif is_mirror_tab(entry):
+                    log(directory, f"{tab_id} closed: herdr-mirror's own tab, skipped")
+                else:
                     push(stack_path, entry)
+                    log(directory, f"{tab_id} closed: recorded ({entry.get('label')!r} in {entry['workspace_id']})")
                 continue
             try:
                 refresh(sock_path, tabs)
             except (OSError, RuntimeError, ValueError, KeyError) as err:
-                print(f"refresh failed: {err}", file=sys.stderr)
+                log(directory, f"refresh failed: {err}")
 
 
 def strip_ids(node):
