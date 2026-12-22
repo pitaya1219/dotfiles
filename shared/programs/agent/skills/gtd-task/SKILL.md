@@ -1,8 +1,8 @@
 ---
 name: gtd-task
-description: Record a task (a TODO, a follow-up, work for another session) in the user's Logseq graph the way their GTD setup expects: the right template, priority, area, context, status and explanatory sub-blocks, written through logseq-write. Use when the user asks to put something on their task list, or to leave work for a later session.
+description: Record a task (a TODO, a follow-up, work for another session) in the user's Logseq graph the way their GTD setup expects: the right template, priority, area, context, status and explanatory sub-blocks, written through logseq-write; and change an existing task's status or priority, e.g. mark it done. Use when the user asks to put something on their task list, to leave work for a later session, or to close or update a task in the graph.
 user-invocable: true
-version: 1.0.0
+version: 1.1.0
 ---
 
 Write a task to the Logseq graph so that it is already organised and so that a
@@ -19,7 +19,9 @@ drifts. When something below disagrees with the graph, the graph is right.
 - Do **not** create tasks on your own: session summaries and meeting minutes
   deliberately do not turn their action items into tasks, because tasks show up
   among the user's own.
-- This skill only **adds** a task. It cannot edit, complete or move an existing one.
+- To change an existing task's status, priority or dates, see
+  [Updating a task](#updating-a-task). Its title and sub-blocks cannot be
+  edited, and a task cannot be moved.
 
 ## Steps
 
@@ -131,6 +133,23 @@ writing a long paragraph.
 - `#400` in text is escaped for you. A literal `key:: value` that is not meant
   as a property must not be indented directly under a list item.
 - Do not put secrets or personal data in a task. The graph syncs to a server.
+
+## Updating a task
+
+A task handed to you as `[[uuid]]` (or `((uuid))`) is closed, or has its
+priority or dates changed, with `logseq-db task`:
+
+```bash
+logseq-db task '[[6aec11e7-901f-4fbd-b63f-8d72f349b880]]' --status done
+```
+
+- `--status` takes the same values as when writing (`waiting` included),
+  `--priority`, `--deadline` and `--scheduled` too. Give only what changes.
+- A bad value or an unknown uuid changes nothing and exits non-zero.
+- It prints the task as read back (`title`, `status`, `priority`): check that
+  the title is the task you meant.
+- Mark a task done only once the work is finished, e.g. its PR merged, or when
+  the user says so.
 
 ## Checking what was written
 

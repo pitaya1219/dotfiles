@@ -757,17 +757,50 @@ def write(cfg, page, properties=None, blocks=None, parent=None):
                 values, tags = graph.properties(rest)
                 tags += [graph.tag(t) for t in node.get("tags") or []]
                 update(cli, "block", block_id, values, tags)
-                if task_args:
-                    cli.run("upsert", "task", "--id", str(block_id), *task_args)
-                if waiting:
-                    update(cli, "block", block_id,
-                           {":logseq.property/status": graph.choice("logseq.property/status", "Waiting")}, [])
+                set_task(cli, graph, block_id, task_args, waiting)
                 if any(links(title)):
                     graph.link(block_id, title)
         except BaseException:
             remove_inserted(cli, top)
             raise
         return page_id, len(ids)
+
+
+def set_task(cli, graph, block_id, task_args, waiting):
+    """Apply parse_task's result to the block, making it a Task if it is not one."""
+    if task_args:
+        cli.run("upsert", "task", "--id", str(block_id), *task_args)
+    if waiting:
+        update(cli, "block", block_id,
+               {":logseq.property/status": graph.choice("logseq.property/status", "Waiting")}, [])
+
+
+UUID = re.compile(r"^\s*(?:\[\[|\(\()?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\]\]|\)\))?\s*$")
+TASK_READBACK = ("[:find (pull ?b [:block/title {:logseq.property/status [:block/title]} "
+                 "{:logseq.property/priority [:block/title]}]) . :in $ ?u :where [?b :block/uuid ?u]]")
+
+
+def update_task(cfg, ref, fields):
+    """Change an existing block's task fields (status, priority, deadline,
+    scheduled), as `upsert task` does. `ref` is the block's uuid, bare or as
+    [[uuid]] / ((uuid)). A bad value or an unknown block changes nothing.
+    Returns {"uuid", "title", "status", "priority"} as read back afterwards."""
+    m = UUID.match(ref or "")
+    if not m:
+        raise LogseqError(f"{ref!r} is not a block uuid")
+    block_uuid = uuid.UUID(m.group(1))
+    task_args, waiting = parse_task(fields)
+    if not task_args:
+        raise LogseqError("nothing to change; give a status, priority, deadline or scheduled date")
+    with session(cfg) as cli:
+        block_id = cli.query("[:find ?e . :in $ ?u :where [?e :block/uuid ?u]]", [block_uuid])
+        if block_id is None:
+            raise LogseqError(f"no block {block_uuid}")
+        set_task(cli, Graph(cli), block_id, task_args, waiting)
+        found = cli.query(TASK_READBACK, [block_uuid]) or {}
+    return {"uuid": str(block_uuid), "title": found.get("block/title"),
+            "status": (found.get("logseq.property/status") or {}).get("block/title"),
+            "priority": (found.get("logseq.property/priority") or {}).get("block/title")}
 
 
 def remove_inserted(cli, top_uuids):

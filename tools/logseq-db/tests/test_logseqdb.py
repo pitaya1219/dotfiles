@@ -396,5 +396,55 @@ class WriteTaskTest(unittest.TestCase):
         opened.assert_not_called()
 
 
+class UpdateTaskTest(unittest.TestCase):
+    """update_task(): an existing block's task fields, by uuid."""
+
+    BLOCK = "6aec11e7-901f-4fbd-b63f-8d72f349b880"
+
+    class RecordingCli(WriteTaskTest.RecordingCli):
+        def __init__(self, exists=True):
+            super().__init__()
+            self.exists = exists
+
+        def query(self, q, inputs=None):
+            if "pull ?b" in q:
+                return {"block/title": "t", "logseq.property/status": {"block/title": "Done"}}
+            if ":find ?e ." in q:
+                return 42 if self.exists else None
+            return super().query(q, inputs)
+
+    def run_update(self, ref, fields, exists=True):
+        cli = self.RecordingCli(exists)
+        session = mock.MagicMock()
+        session.__enter__.return_value = cli
+        session.__exit__.return_value = False
+        with mock.patch.object(logseqdb, "session", return_value=session):
+            result = logseqdb.update_task(None, ref, fields)
+        return cli, result
+
+    def test_done_by_bracketed_uuid(self):
+        cli, result = self.run_update(f"[[{self.BLOCK}]]", {"status": "Done"})
+        self.assertEqual(cli.calls, [("upsert", "task", "--id", "42", "--status", "done")])
+        self.assertEqual(result, {"uuid": self.BLOCK, "title": "t", "status": "Done", "priority": None})
+
+    def test_waiting_sets_the_choice(self):
+        cli, _ = self.run_update(self.BLOCK, {"status": "waiting"})
+        self.assertEqual(cli.calls[-1], ("upsert", "block", "--id", "42", "--update-properties",
+                                         "{:logseq.property/status 77}"))
+
+    def test_unknown_block_changes_nothing(self):
+        with self.assertRaises(logseqdb.LogseqError):
+            self.run_update(self.BLOCK, {"status": "done"}, exists=False)
+
+    def test_bad_input_does_not_open_the_graph(self):
+        opened = mock.Mock(side_effect=AssertionError("the graph must not be opened"))
+        with mock.patch.object(logseqdb, "session", opened):
+            for ref, fields in [("not-a-uuid", {"status": "done"}), (self.BLOCK, {"status": "finished"}),
+                                (self.BLOCK, {"status": None})]:
+                with self.assertRaises(logseqdb.LogseqError):
+                    logseqdb.update_task(None, ref, fields)
+        opened.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

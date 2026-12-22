@@ -7,6 +7,8 @@ daily-report). See lib/logseqdb.py for how writes are synced.
   logseq-db query '<datascript>'   print the result as JSON
   logseq-db pages --date D --tag T...
   logseq-db choices P [--dry-run]  turn the text values of property P into choices
+  logseq-db task UUID [--status S] [--priority P] [--deadline D] [--scheduled D]
+                                   change an existing task, e.g. mark it done
   logseq-db login [--no-browser]   CLI-only machines: sign in
   logseq-db download [--replace]   CLI-only machines: fetch the graph (again)
 """
@@ -32,6 +34,12 @@ def main(argv):
     ch = sub.add_parser("choices")
     ch.add_argument("property")
     ch.add_argument("--dry-run", action="store_true", help="only count the pages and blocks per value")
+    tk = sub.add_parser("task")
+    tk.add_argument("block", help="the block's uuid, bare or as [[uuid]]")
+    tk.add_argument("--status", help="backlog, todo, doing, waiting, in review, done or canceled")
+    tk.add_argument("--priority", help="low, medium, high or urgent")
+    tk.add_argument("--deadline", help="YYYY-MM-DD")
+    tk.add_argument("--scheduled", help="YYYY-MM-DD")
     lg = sub.add_parser("login")
     lg.add_argument("--no-browser", action="store_true")
     dl = sub.add_parser("download")
@@ -60,6 +68,9 @@ def main(argv):
             print(json.dumps(logseqdb.find_pages(cfg, args.date, args.tag), ensure_ascii=False))
         elif args.cmd == "choices":
             print(json.dumps(logseqdb.make_choices(cfg, args.property, args.dry_run), ensure_ascii=False))
+        elif args.cmd == "task":
+            fields = {k: getattr(args, k) for k in ("status", "priority", "deadline", "scheduled")}
+            print(json.dumps(logseqdb.update_task(cfg, args.block, fields), ensure_ascii=False))
         elif args.cmd == "login":
             data = logseqdb.login(cfg, use_browser=not args.no_browser)
             print(f"Signed in as {data.get('email') or data.get('sub') or '?'}")
