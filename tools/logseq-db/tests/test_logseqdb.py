@@ -79,8 +79,8 @@ class BlocksTest(unittest.TestCase):
 
     def test_insert_keeps_uuids_and_titles(self):
         page = "11111111-1111-1111-1111-111111111111"
-        rows = [("aaaaaaaa-0000-0000-0000-000000000001", None, "`#x` y"),
-                ("aaaaaaaa-0000-0000-0000-000000000002", "aaaaaaaa-0000-0000-0000-000000000001", "#z")]
+        rows = [logseqdb.Row("aaaaaaaa-0000-0000-0000-000000000001", None, "`#x` y"),
+                logseqdb.Row("aaaaaaaa-0000-0000-0000-000000000002", "aaaaaaaa-0000-0000-0000-000000000001", "#z")]
         cli, ops = InsertCli(page, {rows[0][0]: 5, rows[1][0]: 6}), []
         cli._outliner = ops.extend
         self.assertEqual(cli.insert_blocks(1, rows), [5, 6])
@@ -91,7 +91,7 @@ class BlocksTest(unittest.TestCase):
         self.assertEqual(opts[opts.index("~:replace-empty-target?") + 1], False)
 
     def test_insert_fails_when_a_block_is_missing(self):
-        rows = [("aaaaaaaa-0000-0000-0000-000000000001", None, "a")]
+        rows = [logseqdb.Row("aaaaaaaa-0000-0000-0000-000000000001", None, "a")]
         cli = InsertCli("11111111-1111-1111-1111-111111111111", {})
         cli._outliner = lambda ops: None
         with self.assertRaisesRegex(logseqdb.LogseqError, "not found"):
@@ -262,31 +262,37 @@ class TaskFieldsTest(unittest.TestCase):
         self.assertEqual(task, {"priority": "High", "status": "done"})
         self.assertEqual(rest, {"area": "work"})
 
+    def parsed(self, task, marker=None):
+        change = logseqdb.parse_task(task, marker)
+        return change.args(), change.waiting
+
     def test_priority_and_dates(self):
-        args, waiting = logseqdb.parse_task({"priority": "Medium", "deadline": "2026-12-01",
-                                             "scheduled": "[[2026-11-30]]"})
-        self.assertEqual(args, ["--priority", "medium", "--deadline", "2026-12-01", "--scheduled", "2026-11-30"])
-        self.assertFalse(waiting)
+        change = logseqdb.parse_task({"priority": "Medium", "deadline": "2026-12-01", "scheduled": "[[2026-11-30]]"})
+        self.assertEqual(change.priority, logseqdb.core.Priority.MEDIUM)
+        self.assertEqual(change.args(), ["--priority", "medium", "--deadline", "2026-12-01", "--scheduled", "2026-11-30"])
+        self.assertFalse(change.waiting)
 
     def test_marker_sets_the_status(self):
-        self.assertEqual(logseqdb.parse_task({}, "todo"), (["--status", "todo"], False))
+        self.assertEqual(self.parsed({}, logseqdb.core.TaskStatus.TODO), (["--status", "todo"], False))
 
     def test_explicit_status_beats_the_marker(self):
-        self.assertEqual(logseqdb.parse_task({"status": "Backlog"}, "todo"), (["--status", "backlog"], False))
+        self.assertEqual(self.parsed({"status": "Backlog"}, logseqdb.core.TaskStatus.TODO),
+                         (["--status", "backlog"], False))
 
     def test_status_spellings(self):
-        for given, wanted in [("In Review", "in-review"), ("in progress", "doing"), ("Cancelled", "canceled"),
-                              ("later", "todo")]:
-            self.assertEqual(logseqdb.parse_task({"status": given})[0], ["--status", wanted], given)
+        S = logseqdb.core.TaskStatus
+        for given, wanted in [("In Review", S.IN_REVIEW), ("in progress", S.DOING), ("Cancelled", S.CANCELED),
+                              ("later", S.TODO)]:
+            self.assertIs(logseqdb.parse_task({"status": given}).status, wanted, given)
 
     def test_waiting_is_made_a_task_then_replaced(self):
         # logseq-cli rejects --status waiting, so it is made a Task as Backlog
         # first and the Waiting choice is set afterwards.
         for given in ("Waiting", "wait"):
-            self.assertEqual(logseqdb.parse_task({"status": given}), (["--status", "backlog"], True), given)
+            self.assertEqual(self.parsed({"status": given}), (["--status", "backlog"], True), given)
 
     def test_blank_values_are_ignored(self):
-        self.assertEqual(logseqdb.parse_task({"priority": "  ", "status": ""}), ([], False))
+        self.assertEqual(self.parsed({"priority": "  ", "status": ""}), ([], False))
 
     def test_bad_values_fail_before_anything_is_written(self):
         for task in ({"priority": "soon"}, {"status": "someday"}, {"deadline": "next week"},

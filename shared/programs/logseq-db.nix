@@ -14,11 +14,11 @@ let
     src = lib.cleanSourceWith {
       src = ../../tools/logseq-db;
       filter = path: type:
-        !(type == "directory" && baseNameOf path == "__pycache__")
+        !(type == "directory" && builtins.elem (baseNameOf path) [ "__pycache__" ".mypy_cache" ])
         && !(lib.hasSuffix ".pyc" path);
     };
 
-    nativeBuildInputs = [ pkgs.python3 ];
+    nativeBuildInputs = [ pkgs.python3 pkgs.python3Packages.mypy ];
 
     dontConfigure = true;
     dontBuild = true;
@@ -36,6 +36,7 @@ let
     checkPhase = ''
       runHook preCheck
       ${pkgs.python3}/bin/python3 -m unittest discover -s tests
+      (cd lib && mypy --strict --cache-dir=/dev/null logseqcore.py logseqdb.py)
       runHook postCheck
     '';
 

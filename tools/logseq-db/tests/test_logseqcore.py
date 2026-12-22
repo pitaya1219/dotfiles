@@ -1,4 +1,5 @@
 import ast
+import dataclasses
 import json
 import os
 import sys
@@ -23,7 +24,8 @@ class PurityTest(unittest.TestCase):
                 imported |= {a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module)
-        self.assertLessEqual(imported, {"base64", "dataclasses", "hashlib", "json", "re", "urllib.parse", "uuid"})
+        self.assertLessEqual(imported, {"base64", "collections.abc", "dataclasses", "enum", "hashlib", "json", "re", "typing",
+                                         "urllib.parse", "uuid"})
 
 
 class CliTest(unittest.TestCase):
@@ -83,7 +85,7 @@ class OutlinerTest(unittest.TestCase):
         self.assertEqual(core.tx_entity_ids([[5, "x", True]]), [5])
 
     def test_ids_in_order(self):
-        rows = [(U1, None, "a"), (U2, U1, "b")]
+        rows = [core.Row(U1, None, "a"), core.Row(U2, U1, "b")]
         self.assertEqual(core.ids_in_order(rows, {U2: 8, U1: 7}), [7, 8])
         with self.assertRaisesRegex(core.LogseqError, "not found"):
             core.ids_in_order(rows, {U1: 7})
@@ -113,21 +115,23 @@ class SyncPhaseTest(unittest.TestCase):
                 "local-checksum": local, "remote-checksum": remote}
 
     def test_phases(self):
-        self.assertEqual(core.sync_phase(self.status("a", "a")), "done")
-        self.assertEqual(core.sync_phase(self.status("a", "b")), "caught-up")
-        self.assertEqual(core.sync_phase(self.status("a", "b", pending=1)), "behind")
-        self.assertEqual(core.sync_phase(self.status("a", "b", rtx=11)), "behind")
-        self.assertEqual(core.sync_phase(self.status(None, None, ltx=None, rtx=None)), "behind")
+        P = core.SyncPhase
+        self.assertIs(core.sync_phase(self.status("a", "a")), P.DONE)
+        self.assertIs(core.sync_phase(self.status("a", "b")), P.CAUGHT_UP)
+        self.assertIs(core.sync_phase(self.status("a", "b", pending=1)), P.BEHIND)
+        self.assertIs(core.sync_phase(self.status("a", "b", rtx=11)), P.BEHIND)
+        self.assertIs(core.sync_phase(self.status(None, None, ltx=None, rtx=None)), P.BEHIND)
 
     def test_last_error_raises(self):
         with self.assertRaisesRegex(core.LogseqError, "sync failed"):
             core.sync_phase({"last-error": "x"})
 
     def test_divergence_needs_the_grace_to_pass(self):
-        self.assertEqual(core.track_divergence("caught-up", None, 100, 30), (100, False))
-        self.assertEqual(core.track_divergence("caught-up", 100, 130, 30), (100, False))
-        self.assertEqual(core.track_divergence("caught-up", 100, 131, 30), (100, True))
-        self.assertEqual(core.track_divergence("behind", 100, 200, 30), (None, False))
+        up, behind = core.SyncPhase.CAUGHT_UP, core.SyncPhase.BEHIND
+        self.assertEqual(core.track_divergence(up, None, 100, 30), (100, False))
+        self.assertEqual(core.track_divergence(up, 100, 130, 30), (100, False))
+        self.assertEqual(core.track_divergence(up, 100, 131, 30), (100, True))
+        self.assertEqual(core.track_divergence(behind, 100, 200, 30), (None, False))
 
 
 class GraphValuesTest(unittest.TestCase):
@@ -138,7 +142,13 @@ class GraphValuesTest(unittest.TestCase):
 
     def test_property_spec(self):
         self.assertEqual(core.property_spec({"db/ident": "user.property/x", "db/cardinality": "db.cardinality/many"}),
-                         ("user.property/x", "default", "many"))
+                         core.PropertySpec("user.property/x", core.PropertyType.DEFAULT, "many", "default"))
+
+    def test_an_unknown_type_keeps_its_name(self):
+        spec = core.property_spec({"db/ident": "user.property/x", "logseq.property/type": "datetime"})
+        self.assertIs(spec.type, core.PropertyType.OTHER)
+        self.assertEqual((spec.type_name, spec.card), ("datetime", "one"))
+        self.assertEqual(core.literal_value(spec.type, "2026"), "2026")
 
     def test_new_property_type(self):
         self.assertEqual(core.new_property_type("[[2026-11-06]]"), "date")
@@ -160,15 +170,15 @@ class GraphValuesTest(unittest.TestCase):
         self.assertEqual(core.literal_value("url", "https://x/#4"), "https://x/#4")
 
     def test_choice_titles(self):
-        self.assertEqual(core.choice_titles("@a, @b,", "many"), ["@a", "@b"])
-        self.assertEqual(core.choice_titles(" a, b ", "one"), ["a, b"])
+        self.assertEqual(core.choice_titles("@a, @b,", "many"), ("@a", "@b"))
+        self.assertEqual(core.choice_titles(" a, b ", "one"), ("a, b",))
 
 
 class WriteTest(unittest.TestCase):
     def test_prepare_blocks(self):
         blocks, parsed = core.prepare_blocks([{"content": "TODO #4", "properties": {"priority": "high", "area": "x"}}])
         self.assertEqual(blocks[0]["content"], "TODO \\#4")
-        self.assertEqual(parsed, [((["--status", "todo", "--priority", "high"], False), {"area": "x"})])
+        self.assertEqual(parsed, [(core.TaskChange(core.TaskStatus.TODO, priority=core.Priority.HIGH), {"area": "x"})])
 
     def test_prepare_blocks_rejects_a_bad_value(self):
         with self.assertRaises(core.LogseqError):
@@ -188,7 +198,7 @@ class TaskTest(unittest.TestCase):
             core.block_uuid("[[not]]")
 
     def test_task_change_needs_something(self):
-        self.assertEqual(core.task_change(U1, {"status": "done"}), (uuid.UUID(U1), ["--status", "done"], False))
+        self.assertEqual(core.task_change(U1, {"status": "done"}), (uuid.UUID(U1), core.TaskChange(core.TaskStatus.DONE)))
         with self.assertRaisesRegex(core.LogseqError, "nothing to change"):
             core.task_change(U1, {"status": None})
 
@@ -203,11 +213,12 @@ class ChoicesTest(unittest.TestCase):
     def test_plan(self):
         rows = [(10, 100, "u100", "a"), (11, 101, "u101", "a"), (12, 102, "u102", "b"), (13, 103, "u103", "c")]
         groups = core.group_values(rows)
-        new, repoint, duplicates = core.choices_plan("user.property/x", groups, {"c": 900})
+        plan = core.choices_plan("user.property/x", groups, {"c": 900})
         # "a" and "b" have no choice yet: their first value block becomes it.
-        self.assertEqual(new, ["u100", "u102"])
-        self.assertEqual(repoint, [[11, "user.property/x", 100], [13, "user.property/x", 900]])
-        self.assertEqual(duplicates, ["u101", "u103"])
+        self.assertEqual(plan, core.ChoicesPlan(
+            new=("u100", "u102"),
+            repoint=((11, "user.property/x", 100), (13, "user.property/x", 900)),
+            duplicates=("u101", "u103")))
 
     def test_chunks(self):
         self.assertEqual(core.chunks([1, 2, 3], 2), [[1, 2], [3]])
@@ -254,33 +265,61 @@ class LoginTest(unittest.TestCase):
 
 
 class PlanTest(unittest.TestCase):
+    T = core.PropertyType
+
+    def spec(self, name, ptype, card="one"):
+        return core.PropertySpec(f"user.property/{name}", ptype, card, ptype.value)
+
     def lookups(self, **kw):
-        lk = core.Lookups(
-            specs={"area": ("user.property/area", "default", "one"),
-                   "context": ("user.property/context", "default", "many"),
-                   "date": ("user.property/date", "date", "one"),
-                   "project": ("user.property/project", "node", "one"),
-                   "note": ("user.property/note", "default", "one"),
-                   "status": None},
-            choices={"user.property/area": {"work": 1}, "user.property/context": {"@a": 2, "@b": 3}},
-            tags={"x": ":user.class/x", "y": ":user.class/y"},
-            journals={("2026", "11", "06"): 40},
-            pages={"Kraken": 50})
-        for k, v in kw.items():
-            setattr(lk, k, v)
-        return lk
+        return core.Lookups(**{
+            "specs": {"area": self.spec("area", self.T.DEFAULT), "context": self.spec("context", self.T.DEFAULT, "many"),
+                      "date": self.spec("date", self.T.DATE), "project": self.spec("project", self.T.NODE),
+                      "note": self.spec("note", self.T.DEFAULT), "status": None},
+            "choices": {"user.property/area": {"work": 1}, "user.property/context": {"@a": 2, "@b": 3}},
+            "tags": {"x": ":user.class/x", "y": ":user.class/y"},
+            "journals": {("2026", "11", "06"): 40},
+            "pages": {"Kraken": 50},
+            **kw})
+
+    def test_lookups_are_frozen(self):
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            self.lookups().waiting = 1
 
     def test_property_entries(self):
         self.assertEqual(core.property_entries({"a": "1", "b": " ", "c": None, "Tags": "#x [[y z]]"}),
                          ([("a", "1")], ["x", "y z"]))
 
-    def test_value_kind(self):
-        self.assertEqual(core.value_kind("default", "many", "@a, @b", True), ("choices", ["@a", "@b"]))
-        self.assertEqual(core.value_kind("default", "one", "#4", False), ("literal", "\\#4"))
-        self.assertEqual(core.value_kind("date", "one", "[[2026-11-06]]", False), ("journal", ("2026", "11", "06")))
-        self.assertEqual(core.value_kind("node", "one", "[[a]] #b", False), ("pages", ["a", "b"]))
+    def test_value_need(self):
+        self.assertEqual(core.value_need(self.spec("c", self.T.DEFAULT, "many"), "@a, @b", True),
+                         core.Choices(("@a", "@b")))
+        self.assertEqual(core.value_need(self.spec("n", self.T.DEFAULT), "#4", False), core.Plain("\\#4"))
+        self.assertEqual(core.value_need(self.spec("d", self.T.DATE), "[[2026-11-06]]", False),
+                         core.Journal(("2026", "11", "06")))
+        self.assertEqual(core.value_need(self.spec("p", self.T.NODE), "[[a]] #b", False), core.Pages(("a", "b")))
+        self.assertEqual(core.value_need(self.spec("u", self.T.URL), "x", False), core.Plain("x"))
         with self.assertRaisesRegex(core.LogseqError, "not a YYYY-MM-DD"):
-            core.value_kind("date", "one", "soon", False)
+            core.value_need(self.spec("d", self.T.DATE), "soon", False)
+
+    def test_what_to_create(self):
+        index = {"area": [{"db/ident": "user.property/area"}]}
+        entries = [("area", "x"), ("Due", "2026-01-02"), ("due", "y"), ("note", "z")]
+        self.assertEqual(core.missing_properties(entries, index), {"Due": self.T.DATE, "note": self.T.DEFAULT})
+        specs = core.property_specs(entries, index)
+        self.assertEqual(specs["area"].ident, "user.property/area")
+        self.assertIsNone(specs["note"])
+        self.assertEqual(core.missing_keys(["a", "b", "a"], {"b": 1}), ["a"])
+
+    def test_what_the_values_need(self):
+        lk = self.lookups()
+        entries = [("area", "work"), ("context", "@a, @new"), ("date", "2026-11-06"), ("project", "[[K]]"),
+                   ("status", "x")]
+        needs = core.value_needs(entries, lk.specs, lk.choices)
+        self.assertEqual(core.missing_choices(needs, lk.choices, waiting=True),
+                         [("user.property/context", "@new"), (core.STATUS_IDENT, core.WAITING)])
+        self.assertEqual(core.journals_needed(needs), [("2026", "11", "06")])
+        self.assertEqual(core.pages_needed(needs), ["K"])
+        self.assertEqual(core.choice_idents(lk.specs), ["user.property/area", "user.property/context",
+                                                        "user.property/note"])
 
     def test_property_values_use_the_lookups(self):
         values, tags = core.property_values(
@@ -293,36 +332,61 @@ class PlanTest(unittest.TestCase):
 
     def test_update_commands(self):
         self.assertEqual(core.update_commands("page", 7, {":a": 1, ":b": [2]}, [":t"]), [
-            ("upsert", "page", 7, ["--update-properties", "{:a 1}"]),
-            ("upsert", "page", 7, ["--update-properties", "{:b [2]}"]),
-            ("upsert", "page", 7, ["--update-tags", "[:t]"]),
+            core.Upsert("page", 7, ("--update-properties", "{:a 1}")),
+            core.Upsert("page", 7, ("--update-properties", "{:b [2]}")),
+            core.Upsert("page", 7, ("--update-tags", "[:t]")),
         ])
         self.assertEqual(core.update_commands("page", 7, {}, []), [])
 
     def test_task_commands(self):
-        self.assertEqual(core.task_commands(U1, ["--status", "backlog"], 77), [
-            ("upsert", "task", U1, ["--status", "backlog"]),
-            ("upsert", "block", U1, ["--update-properties", "{:logseq.property/status 77}"]),
+        waiting = core.TaskChange(core.TaskStatus.BACKLOG, waiting=True)
+        self.assertEqual(core.task_commands(7, waiting, 77), [
+            core.Upsert("task", 7, ("--status", "backlog")),
+            core.Upsert("block", 7, ("--update-properties", "{:logseq.property/status 77}")),
         ])
-        self.assertEqual(core.task_commands(U1, [], None), [])
+        self.assertEqual(core.task_commands(7, core.TaskChange(), None), [])
+        with self.assertRaisesRegex(core.LogseqError, "Waiting"):
+            core.task_commands(7, waiting, None)
+
+    def test_task_change_args_are_plain_strings(self):
+        args = core.TaskChange(core.TaskStatus.IN_REVIEW, priority=core.Priority.URGENT, deadline="2026-01-02").args()
+        self.assertEqual(args, ["--status", "in-review", "--priority", "urgent", "--deadline", "2026-01-02"])
+        self.assertEqual({type(a) for a in args}, {str})
 
     def test_block_commands_keep_the_order_per_block(self):
-        rows = [(U1, None, "see [[Kraken]] and [[Nowhere]]"), (U2, U1, "plain")]
+        rows = [core.Row(U1, None, "see [[Kraken]] and [[Nowhere]]"), core.Row(U2, U1, "plain")]
         nodes = [{"tags": ["y"]}, {}]
-        parsed = [((["--status", "backlog"], True), {"area": "work"}), (([], False), {})]
+        parsed = [(core.TaskChange(core.TaskStatus.BACKLOG, waiting=True), {"area": "work"}), (core.TaskChange(), {})]
         lk = self.lookups(links={"Kraken": "k-uuid", "Nowhere": None}, waiting=77)
+        b = core.NewBlock(U1)
         self.assertEqual(core.block_commands(rows, nodes, parsed, lk), [
-            ("upsert", "block", U1, ["--update-properties", "{:user.property/area 1}"]),
-            ("upsert", "block", U1, ["--update-tags", "[:user.class/y]"]),
-            ("upsert", "task", U1, ["--status", "backlog"]),
-            ("upsert", "block", U1, ["--update-properties", "{:logseq.property/status 77}"]),
-            ("save-block", U1, "see [[Kraken]] and [[Nowhere]]", ["k-uuid"]),
+            core.Upsert("block", b, ("--update-properties", "{:user.property/area 1}")),
+            core.Upsert("block", b, ("--update-tags", "[:user.class/y]")),
+            core.Upsert("task", b, ("--status", "backlog")),
+            core.Upsert("block", b, ("--update-properties", "{:logseq.property/status 77}")),
+            core.SaveBlock(b, "see [[Kraken]] and [[Nowhere]]", ("k-uuid",)),
         ])
 
     def test_link_refs(self):
-        lk = self.lookups(links={"a": "ua"}, blocks={U2})
+        lk = self.lookups(links={"a": "ua"}, blocks=frozenset({U2}))
         self.assertEqual(core.link_refs(f"[[a]] (({U1})) (({U2}))", lk), ["ua", U2])
+        self.assertEqual(core.link_targets(["[[a]] [[b]]", f"[[a]] (({U1}))"]), (["a", "b"], [U1]))
 
+
+class DownloadTest(unittest.TestCase):
+    def test_refusal(self):
+        self.assertRegex(str(core.download_refusal("g", False, True, None)), "already downloaded")
+        self.assertRegex(str(core.download_refusal("g", True, False, 3)), "3 change")
+        self.assertIsNone(core.download_refusal("g", True, False, 0))
+        self.assertIsNone(core.download_refusal("g", False, False, None))
+
+    def test_error(self):
+        C = core.Confirmation
+        failure = core.LogseqError("boom")
+        self.assertIsNone(core.download_error("g", C.DOWNLOADED, failure))
+        self.assertRegex(str(core.download_error("g", C.UNKNOWN, None)), "left in place")
+        self.assertIs(core.download_error("g", C.EMPTY, failure), failure)
+        self.assertRegex(str(core.download_error("g", C.EMPTY, None)), "came down empty")
 
 if __name__ == "__main__":
     unittest.main()

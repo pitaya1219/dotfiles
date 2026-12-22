@@ -3,6 +3,7 @@
 .aider*
 tools/*/target/
 __pycache__/
+.mypy_cache/
 *.pyc
 
 # Claude Code local settings
