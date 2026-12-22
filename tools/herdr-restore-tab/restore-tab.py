@@ -25,7 +25,7 @@ SHELL_IDLE_TIMEOUT_SECONDS = 5.0
 SHELL_IDLE_POLL_SECONDS = 0.25
 
 WATCHED_EVENTS = [
-    "tab.created", "tab.renamed", "tab.closed", "tab.moved",
+    "tab.created", "tab.renamed", "tab.closed", "tab.moved", "tab.focused",
     "pane.created", "pane.closed", "pane.updated", "pane.agent_detected",
     "layout.updated",
 ]
@@ -98,18 +98,29 @@ def annotate(node, panes):
 
 
 def refresh(sock_path, tabs):
-    # Entries are only added or updated, never dropped: a tab that vanished
-    # between two refreshes is exactly the one tab.closed is about to name.
+    # Returns the cached tabs that are no longer open. herdr does not announce
+    # a closed tab reliably (closing the last pane from the keyboard emits only
+    # pane.closed, no tab.closed), so a tab is closed when it leaves tab.list,
+    # whatever event led here. Entries of open tabs are updated in place; those
+    # that vanished are kept as they were before the close.
     panes = {p["pane_id"]: p for p in call(sock_path, "pane.list", {}).get("panes", [])}
-    for tab in call(sock_path, "tab.list", {}).get("tabs", []):
+    open_tabs = call(sock_path, "tab.list", {}).get("tabs", [])
+    live = {tab["tab_id"] for tab in open_tabs}
+    closed = [tabs.pop(tab_id) | {"tab_id": tab_id} for tab_id in list(tabs) if tab_id not in live]
+    for tab in open_tabs:
         tab_id = tab["tab_id"]
-        layout = call(sock_path, "layout.export", {"tab_id": tab_id})["layout"]
+        try:
+            layout = call(sock_path, "layout.export", {"tab_id": tab_id})["layout"]
+        except RuntimeError:
+            # Closed between tab.list and here; the next refresh reports it.
+            continue
         annotate(layout["root"], panes)
         tabs[tab_id] = {
             "workspace_id": layout["workspace_id"],
             "label": tab.get("label"),
             "root": layout["root"],
         }
+    return closed
 
 
 def pane_cwds(node):
@@ -180,21 +191,17 @@ def watch(sock_path):
             message = json.loads(line.decode())
             if message.get("event") is None:
                 continue
-            if message["event"] == "tab_closed":
-                tab_id = message["data"].get("tab_id")
-                entry = tabs.pop(tab_id, None)
-                if entry is None:
-                    log(directory, f"{tab_id} closed: not in the cache, nothing to restore")
-                elif is_mirror_tab(entry):
-                    log(directory, f"{tab_id} closed: herdr-mirror's own tab, skipped")
-                else:
-                    push(stack_path, entry)
-                    log(directory, f"{tab_id} closed: recorded ({entry.get('label')!r} in {entry['workspace_id']})")
-                continue
             try:
-                refresh(sock_path, tabs)
+                closed = refresh(sock_path, tabs)
             except (OSError, RuntimeError, ValueError, KeyError) as err:
                 log(directory, f"refresh failed: {err}")
+                continue
+            for entry in closed:
+                if is_mirror_tab(entry):
+                    log(directory, f"{entry['tab_id']} closed: herdr-mirror's own tab, skipped")
+                else:
+                    push(stack_path, entry)
+                    log(directory, f"{entry['tab_id']} closed: recorded ({entry.get('label')!r} in {entry['workspace_id']})")
 
 
 def strip_ids(node):
