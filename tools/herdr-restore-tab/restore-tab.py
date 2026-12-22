@@ -112,6 +112,21 @@ def refresh(sock_path, tabs):
         }
 
 
+def pane_cwds(node):
+    if node["type"] == "pane":
+        yield node.get("cwd") or ""
+        return
+    yield from pane_cwds(node["first"])
+    yield from pane_cwds(node["second"])
+
+
+def is_mirror_tab(entry):
+    # herdr-mirror opens and closes a tab of its own per mirrored workspace,
+    # parked in a .mirror-pane directory. Nobody closed those, and restoring
+    # one brings back an empty stub.
+    return all(Path(cwd).name == ".mirror-pane" for cwd in pane_cwds(entry["root"]))
+
+
 def push(path, entry):
     stack = []
     try:
@@ -162,7 +177,7 @@ def watch(sock_path):
                 continue
             if message["event"] == "tab_closed":
                 entry = tabs.pop(message["data"].get("tab_id"), None)
-                if entry:
+                if entry and not is_mirror_tab(entry):
                     push(stack_path, entry)
                 continue
             try:
