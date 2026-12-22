@@ -387,6 +387,27 @@ class WriteTaskTest(unittest.TestCase):
         cli = self.run_write([{"content": "TODO parent", "children": [{"content": "background: text"}]}])
         self.assertEqual(self.upserts(cli), [("upsert", "task", "--id", "200", "--status", "todo")])
 
+    def test_a_bad_value_found_in_the_graph_inserts_nothing(self):
+        # The property turns out to be a date only once it is looked up.
+        class DateCli(self.RecordingCli):
+            def run(self, *args, **kwargs):
+                self.calls.append(args)
+                if args[:2] == ("list", "property"):
+                    return {"items": [{"db/ident": "user.property/due-x", "block/title": "due",
+                                       "logseq.property/type": "date"}]}
+                return {}
+
+        cli = DateCli()
+        session = mock.MagicMock()
+        session.__enter__.return_value = cli
+        session.__exit__.return_value = False
+        with mock.patch.object(logseqdb, "session", return_value=session), \
+                mock.patch.object(logseqdb.Graph, "page", return_value=1):
+            with self.assertRaisesRegex(logseqdb.LogseqError, "not a YYYY-MM-DD"):
+                logseqdb.write(None, "p", blocks=[{"content": "a", "properties": {"due": "soon"}}])
+        self.assertEqual(cli.inserted, [])
+        self.assertNotIn("delete", [c[0] for c in cli.calls])
+
     def test_a_bad_value_writes_nothing(self):
         opened = mock.Mock(side_effect=AssertionError("the graph must not be opened"))
         blocks = [{"content": "a"}, {"content": "b", "properties": {"priority": "soon"}}]

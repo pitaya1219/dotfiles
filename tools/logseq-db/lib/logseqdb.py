@@ -373,22 +373,6 @@ class Graph:
             ":in $ ?n :where [?p :block/name ?n]]", [leaf]) or []
         return core.namespace_page(found, parents)
 
-    def link(self, block_id, text):
-        """Point the block's refs at what `text` links to."""
-        pages, blocks = links(text)
-        uuids = []
-        for name in pages:
-            page_id = self.find_page(name)
-            if page_id is None:
-                print(f"logseq-db: no page {name!r} to link; the CLI cannot create one under a namespace",
-                      file=sys.stderr)
-                continue
-            uuids.append(self.cli.query("[:find ?u . :in $ ?e :where [?e :block/uuid ?u]]", [page_id]))
-        for u in blocks:
-            if self.cli.query(f'[:find ?e . :where [?e :block/uuid #uuid "{u}"]]'):
-                uuids.append(u)
-        self.cli.save_block(block_id, text, uuids)
-
     def tag(self, name):
         q = f"[:find [?id ...] :where [?c :block/name {edn(name.lower())}] [?c :block/tags :logseq.class/Tag] [?c :db/ident ?id]]"
         found = self.cli.query(q)
@@ -399,40 +383,91 @@ class Graph:
             raise LogseqError(f"could not create tag {name!r}")
         return ":" + found[0]
 
-    def value(self, ptype, card, raw):
-        """A text property value -> what the CLI expects for its type."""
-        if ptype == "date":
-            m = DATE.match(raw)
-            if not m:
-                raise LogseqError(f"{raw!r} is not a YYYY-MM-DD date")
-            return self.journal(*m.groups())
-        if ptype in ("node", "page"):
-            ids = [self.page(t) for t in split_refs(raw)]
-            return ids if card == "many" else (ids[0] if ids else None)
-        return core.literal_value(ptype, raw)
-
     def properties(self, props):
-        """{'date': '[[2026-11-06]]', 'tags': '#x'} -> (property edn map, tag idents)."""
-        values, tags = {}, []
-        for name, raw in props.items():
-            if raw is None or str(raw).strip() == "":
+        """{'date': '[[2026-11-06]]', 'tags': '#x'} -> (property edn map, tag
+        idents), creating what they point at."""
+        return core.property_values(props, gather(self, [props]))
+
+
+def gather(graph, property_sets=(), tag_names=(), titles=(), waiting=False):
+    """Find, or create, everything a write points at: the properties, their
+    choices, journals and pages, the tags, and the targets of the links in
+    `titles`. Each is looked up once."""
+    lk = core.Lookups()
+    with_choices_checked = set()
+
+    for props in property_sets:
+        entries, names = core.property_entries(props)
+        tag_names = list(tag_names) + names
+        for name, raw in entries:
+            if name not in lk.specs:
+                try:
+                    lk.specs[name] = graph.property(name, raw)
+                except LogseqError as e:
+                    # A name taken by a built-in property (status in a fresh
+                    # graph) cannot be created as a user property from the CLI.
+                    print(f"logseq-db: skipped property {name}: {e}", file=sys.stderr)
+                    lk.specs[name] = None
+            if lk.specs[name] is None:
                 continue
-            if name.lower() == "tags":
-                tags += [self.tag(t) for t in split_refs(str(raw))]
+            ident, ptype, card = lk.specs[name]
+            if ptype in ("default", "url") and ident not in with_choices_checked:
+                with_choices_checked.add(ident)
+                existing = graph.choices(ident)
+                if existing:
+                    lk.choices[ident] = existing
+            kind, arg = core.value_kind(ptype, card, raw, ident in lk.choices)
+            if kind == "choices":
+                for t in arg:
+                    if t not in lk.choices[ident]:
+                        lk.choices[ident][t] = graph.choice(ident, t)
+            elif kind == "journal" and tuple(arg) not in lk.journals:
+                lk.journals[tuple(arg)] = graph.journal(*arg)
+            elif kind == "pages":
+                for t in arg:
+                    if t not in lk.pages:
+                        lk.pages[t] = graph.page(t)
+
+    for t in tag_names:
+        if t not in lk.tags:
+            lk.tags[t] = graph.tag(t)
+
+    for title in titles:
+        pages, blocks = links(title)
+        for name in pages:
+            if name in lk.links:
                 continue
-            try:
-                ident, ptype, card = self.property(name, str(raw))
-            except LogseqError as e:
-                # A name taken by a built-in property (status in a fresh
-                # graph) cannot be created as a user property from the CLI.
-                print(f"logseq-db: skipped property {name}: {e}", file=sys.stderr)
-                continue
-            if ptype in ("default", "url") and self.choices(ident):
-                ids = [self.choice(ident, t) for t in core.choice_titles(raw, card)]
-                values[":" + ident] = ids if card == "many" else ids[0]
-                continue
-            values[":" + ident] = self.value(ptype, card, str(raw))
-        return values, tags
+            page_id = graph.find_page(name)
+            if page_id is None:
+                print(f"logseq-db: no page {name!r} to link; the CLI cannot create one under a namespace",
+                      file=sys.stderr)
+                lk.links[name] = None
+            else:
+                lk.links[name] = graph.cli.query("[:find ?u . :in $ ?e :where [?e :block/uuid ?u]]", [page_id])
+        for u in blocks:
+            if u not in lk.blocks and graph.cli.query(f'[:find ?e . :where [?e :block/uuid #uuid "{u}"]]'):
+                lk.blocks.add(u)
+
+    if waiting:
+        lk.waiting = graph.choice("logseq.property/status", "Waiting")
+    return lk
+
+
+def apply(cli, commands, inserted=None):
+    """Carry out core's commands. `inserted` maps the uuid of a block just
+    inserted to its entity id."""
+    def entity(ref):
+        return inserted[ref] if isinstance(ref, str) else ref
+
+    for cmd in commands:
+        if cmd[0] == "upsert":
+            _, kind, ref, args = cmd
+            cli.run("upsert", kind, "--id", str(entity(ref)), *args)
+        elif cmd[0] == "save-block":
+            _, ref, title, ref_uuids = cmd
+            cli.save_block(entity(ref), title, ref_uuids)
+        else:
+            raise ValueError(f"unknown command {cmd[0]!r}")
 
 
 # --- Writing ----------------------------------------------------------------
@@ -443,44 +478,46 @@ def write(cfg, page, properties=None, blocks=None, parent=None):
     properties, append `blocks` (a tree of {content, children?, tags?,
     properties?}). A block's `properties` hold user properties by name, and
     the Task fields status, priority, deadline and scheduled. Returns (page id,
-    block count)."""
+    block count).
+
+    Everything the write points at is found or created first, so a value the
+    graph cannot take fails before any block goes in; a failure after that
+    removes the blocks again."""
     blocks, parsed = core.prepare_blocks(blocks)
     rows = insert_rows(blocks)
-    top = [u for u, parent_uuid, _ in rows if parent_uuid is None]
+    nodes = list(preorder(blocks))
+    properties = properties or {}
 
     with session(cfg) as cli:
         graph = Graph(cli)
         page_id = graph.page(page)
         if parent:
             graph.set_parent(page_id, parent)
-        values, tags = graph.properties(properties or {})
-        update(cli, "page", page_id, values, tags)
+        lk = gather(graph,
+                    property_sets=[properties] + [rest for _, rest in parsed],
+                    tag_names=[t for node in nodes for t in node.get("tags") or []],
+                    titles=[title for _, _, title in rows],
+                    waiting=any(waiting for (_, waiting), _ in parsed))
 
-        if not blocks:
+        page_commands = core.update_commands("page", page_id, *core.property_values(properties, lk))
+        commands = core.block_commands(rows, nodes, parsed, lk)
+
+        apply(cli, page_commands)
+        if not rows:
             return page_id, 0
-
         try:
             ids = cli.insert_blocks(page_id, rows)
-            for block_id, node, (_, _, title), ((task_args, waiting), rest) in zip(ids, preorder(blocks), rows, parsed):
-                values, tags = graph.properties(rest)
-                tags += [graph.tag(t) for t in node.get("tags") or []]
-                update(cli, "block", block_id, values, tags)
-                set_task(cli, graph, block_id, task_args, waiting)
-                if any(links(title)):
-                    graph.link(block_id, title)
+            apply(cli, commands, {u: i for (u, _, _), i in zip(rows, ids)})
         except BaseException:
-            remove_inserted(cli, top)
+            remove_inserted(cli, [u for u, parent_uuid, _ in rows if parent_uuid is None])
             raise
         return page_id, len(ids)
 
 
 def set_task(cli, graph, block_id, task_args, waiting):
     """Apply parse_task's result to the block, making it a Task if it is not one."""
-    if task_args:
-        cli.run("upsert", "task", "--id", str(block_id), *task_args)
-    if waiting:
-        update(cli, "block", block_id,
-               {":logseq.property/status": graph.choice("logseq.property/status", "Waiting")}, [])
+    waiting_id = graph.choice("logseq.property/status", "Waiting") if waiting else None
+    apply(cli, core.task_commands(block_id, task_args, waiting_id))
 
 
 TASK_READBACK = ("[:find (pull ?b [:block/title {:logseq.property/status [:block/title]} "
@@ -517,14 +554,7 @@ def remove_inserted(cli, top_uuids):
 
 
 def update(cli, kind, entity_id, values, tags):
-    """Set a page's or block's properties and tags, one upsert each: given two
-    properties, or properties and tags, in one call, the CLI leaves all of
-    them out of :block/refs, so they are missing from the Linked References of
-    the pages they point to."""
-    for key, value in values.items():
-        cli.run("upsert", kind, "--id", str(entity_id), "--update-properties", edn({key: value}))
-    if tags:
-        cli.run("upsert", kind, "--id", str(entity_id), "--update-tags", edn(tags))
+    apply(cli, core.update_commands(kind, entity_id, values, tags))
 
 
 def query(cfg, q):

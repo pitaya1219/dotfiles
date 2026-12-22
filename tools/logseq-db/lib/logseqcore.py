@@ -7,6 +7,7 @@ a random source; a function that needs one of those takes its result as an
 argument.
 """
 import base64
+import dataclasses
 import hashlib
 import json
 import re
@@ -278,6 +279,76 @@ def choice_titles(raw, card):
     return [str(raw).strip()]
 
 
+def property_entries(props):
+    """(the (name, text) of each property that is set, the tag names in `tags`)."""
+    entries, tags = [], []
+    for name, raw in (props or {}).items():
+        if raw is None or str(raw).strip() == "":
+            continue
+        if name.lower() == "tags":
+            tags += split_refs(str(raw))
+        else:
+            entries.append((name, str(raw)))
+    return entries, tags
+
+
+def value_kind(ptype, card, raw, has_choices):
+    """What a text property value needs from the graph: ("choices", titles),
+    ("journal", (y, m, d)), ("pages", titles), or nothing: ("literal", value)."""
+    if ptype in ("default", "url") and has_choices:
+        return "choices", choice_titles(raw, card)
+    if ptype == "date":
+        m = DATE.match(raw)
+        if not m:
+            raise LogseqError(f"{raw!r} is not a YYYY-MM-DD date")
+        return "journal", m.groups()
+    if ptype in ("node", "page"):
+        return "pages", split_refs(raw)
+    return "literal", literal_value(ptype, raw)
+
+
+@dataclasses.dataclass
+class Lookups:
+    """What a write points at, found or created in the graph beforehand."""
+    specs: dict = dataclasses.field(default_factory=dict)     # property name: (ident, type, card), None if skipped
+    choices: dict = dataclasses.field(default_factory=dict)   # ident of a property with choices: {title: id}
+    tags: dict = dataclasses.field(default_factory=dict)      # tag name: ident
+    journals: dict = dataclasses.field(default_factory=dict)  # (y, m, d): id
+    pages: dict = dataclasses.field(default_factory=dict)     # title: id
+    links: dict = dataclasses.field(default_factory=dict)     # [[name]]: uuid, None if there is no such page
+    blocks: set = dataclasses.field(default_factory=set)      # ((uuid)) refs that exist
+    waiting: object = None                                    # id of the Waiting status
+
+
+def property_values(props, lk):
+    """{'date': '[[2026-11-06]]', 'tags': '#x'} -> (property edn map, tag idents)."""
+    entries, tag_names = property_entries(props)
+    values = {}
+    for name, raw in entries:
+        if lk.specs.get(name) is None:
+            continue
+        ident, ptype, card = lk.specs[name]
+        kind, arg = value_kind(ptype, card, raw, ident in lk.choices)
+        if kind == "choices":
+            ids = [lk.choices[ident][t] for t in arg]
+            value = ids if card == "many" else ids[0]
+        elif kind == "journal":
+            value = lk.journals[tuple(arg)]
+        elif kind == "pages":
+            ids = [lk.pages[t] for t in arg]
+            value = ids if card == "many" else (ids[0] if ids else None)
+        else:
+            value = arg
+        values[":" + ident] = value
+    return values, [lk.tags[t] for t in tag_names]
+
+
+def link_refs(title, lk):
+    """The uuids `title` links to: its [[pages]] that exist, then its ((blocks)) that do."""
+    pages, blocks = links(title)
+    return [lk.links[n] for n in pages if lk.links.get(n)] + [u for u in blocks if u in lk.blocks]
+
+
 # --- Writing ----------------------------------------------------------------------
 
 
@@ -392,6 +463,45 @@ def prepare_blocks(blocks):
         task, rest = split_task_fields(node.get("properties"))
         parsed.append((parse_task(task, TASK_STATUS[marker.group(1)] if marker else None), rest))
     return blocks, parsed
+
+
+# A command for logseqdb.apply: ("upsert", kind, entity, args) or
+# ("save-block", entity, title, ref uuids). The entity is an id, or the uuid of
+# a block being inserted, whose id is only known once it is in.
+
+
+def update_commands(kind, entity, values, tags):
+    """Set a page's or block's properties and tags, one upsert each: given two
+    properties, or properties and tags, in one call, the CLI leaves all of
+    them out of :block/refs, so they are missing from the Linked References of
+    the pages they point to."""
+    cmds = [("upsert", kind, entity, ["--update-properties", edn({k: v})]) for k, v in values.items()]
+    if tags:
+        cmds.append(("upsert", kind, entity, ["--update-tags", edn(tags)]))
+    return cmds
+
+
+def task_commands(entity, task_args, waiting_id):
+    """Apply parse_task's result, making the block a Task if it is not one.
+    Waiting goes in after the task exists, as the property value it is."""
+    cmds = [("upsert", "task", entity, list(task_args))] if task_args else []
+    if waiting_id is not None:
+        cmds += update_commands("block", entity, {":logseq.property/status": waiting_id}, [])
+    return cmds
+
+
+def block_commands(rows, nodes, parsed, lk):
+    """What follows the insert of `rows`, per block in preorder: its
+    properties and tags, its task fields, then its links."""
+    cmds = []
+    for (u, _, title), node, ((task_args, waiting), rest) in zip(rows, nodes, parsed):
+        values, tags = property_values(rest, lk)
+        tags += [lk.tags[t] for t in node.get("tags") or []]
+        cmds += update_commands("block", u, values, tags)
+        cmds += task_commands(u, task_args, lk.waiting if waiting else None)
+        if any(links(title)):
+            cmds.append(("save-block", u, title, link_refs(title, lk)))
+    return cmds
 
 
 def insert_rows(blocks, new_uuid):

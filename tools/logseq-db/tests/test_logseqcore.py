@@ -23,7 +23,7 @@ class PurityTest(unittest.TestCase):
                 imported |= {a.name for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module)
-        self.assertLessEqual(imported, {"base64", "hashlib", "json", "re", "urllib.parse", "uuid"})
+        self.assertLessEqual(imported, {"base64", "dataclasses", "hashlib", "json", "re", "urllib.parse", "uuid"})
 
 
 class CliTest(unittest.TestCase):
@@ -251,6 +251,77 @@ class LoginTest(unittest.TestCase):
         self.assertEqual(core.login_data(0, '{"status": "ok", "data": {"sub": "x"}}', ""), {"sub": "x"})
         with self.assertRaisesRegex(core.LogseqError, "login failed"):
             core.login_data(0, "", "nope")
+
+
+class PlanTest(unittest.TestCase):
+    def lookups(self, **kw):
+        lk = core.Lookups(
+            specs={"area": ("user.property/area", "default", "one"),
+                   "context": ("user.property/context", "default", "many"),
+                   "date": ("user.property/date", "date", "one"),
+                   "project": ("user.property/project", "node", "one"),
+                   "note": ("user.property/note", "default", "one"),
+                   "status": None},
+            choices={"user.property/area": {"work": 1}, "user.property/context": {"@a": 2, "@b": 3}},
+            tags={"x": ":user.class/x", "y": ":user.class/y"},
+            journals={("2026", "11", "06"): 40},
+            pages={"Kraken": 50})
+        for k, v in kw.items():
+            setattr(lk, k, v)
+        return lk
+
+    def test_property_entries(self):
+        self.assertEqual(core.property_entries({"a": "1", "b": " ", "c": None, "Tags": "#x [[y z]]"}),
+                         ([("a", "1")], ["x", "y z"]))
+
+    def test_value_kind(self):
+        self.assertEqual(core.value_kind("default", "many", "@a, @b", True), ("choices", ["@a", "@b"]))
+        self.assertEqual(core.value_kind("default", "one", "#4", False), ("literal", "\\#4"))
+        self.assertEqual(core.value_kind("date", "one", "[[2026-11-06]]", False), ("journal", ("2026", "11", "06")))
+        self.assertEqual(core.value_kind("node", "one", "[[a]] #b", False), ("pages", ["a", "b"]))
+        with self.assertRaisesRegex(core.LogseqError, "not a YYYY-MM-DD"):
+            core.value_kind("date", "one", "soon", False)
+
+    def test_property_values_use_the_lookups(self):
+        values, tags = core.property_values(
+            {"area": "work", "context": "@a, @b", "date": "[[2026-11-06]]", "project": "[[Kraken]]",
+             "note": "PR #9", "status": "skipped", "tags": "#x"}, self.lookups())
+        self.assertEqual(values, {":user.property/area": 1, ":user.property/context": [2, 3],
+                                  ":user.property/date": 40, ":user.property/project": 50,
+                                  ":user.property/note": "PR \\#9"})
+        self.assertEqual(tags, [":user.class/x"])
+
+    def test_update_commands(self):
+        self.assertEqual(core.update_commands("page", 7, {":a": 1, ":b": [2]}, [":t"]), [
+            ("upsert", "page", 7, ["--update-properties", "{:a 1}"]),
+            ("upsert", "page", 7, ["--update-properties", "{:b [2]}"]),
+            ("upsert", "page", 7, ["--update-tags", "[:t]"]),
+        ])
+        self.assertEqual(core.update_commands("page", 7, {}, []), [])
+
+    def test_task_commands(self):
+        self.assertEqual(core.task_commands(U1, ["--status", "backlog"], 77), [
+            ("upsert", "task", U1, ["--status", "backlog"]),
+            ("upsert", "block", U1, ["--update-properties", "{:logseq.property/status 77}"]),
+        ])
+        self.assertEqual(core.task_commands(U1, [], None), [])
+
+    def test_block_commands_keep_the_order_per_block(self):
+        rows = [(U1, None, "see [[Kraken]] and [[Nowhere]]"), (U2, U1, "plain")]
+        nodes = [{"tags": ["y"]}, {}]
+        parsed = [((["--status", "backlog"], True), {"area": "work"}), (([], False), {})]
+        lk = self.lookups(links={"Kraken": "k-uuid", "Nowhere": None}, waiting=77)
+        self.assertEqual(core.block_commands(rows, nodes, parsed, lk), [
+            ("upsert", "block", U1, ["--update-properties", "{:user.property/area 1}"]),
+            ("upsert", "block", U1, ["--update-tags", "[:user.class/y]"]),
+            ("upsert", "task", U1, ["--status", "backlog"]),
+            ("upsert", "block", U1, ["--update-properties", "{:logseq.property/status 77}"]),
+            ("save-block", U1, "see [[Kraken]] and [[Nowhere]]", ["k-uuid"]),
+        ])
+
+    def test_link_refs(self):
+        lk = self.lookups(links={"a": "ua"}, blocks={U2})
+        self.assertEqual(core.link_refs(f"[[a]] (({U1})) (({U2}))", lk), ["ua", U2])
 
 
 if __name__ == "__main__":
