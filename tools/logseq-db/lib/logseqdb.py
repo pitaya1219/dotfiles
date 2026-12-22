@@ -16,6 +16,9 @@ own. Who owns that worker decides what happens around a write:
   worker is stopped. The graph's E2EE password is passed on every start: the
   worker stores it encrypted with the refresh token, which rotates.
 
+This module is the impure half: it reads the graph, the config and the clock,
+hands what it read to logseqcore, and carries out what logseqcore decided.
+
 ~/.agent/logseq.json (dotfiles.agent.logseq) holds:
   graph         graph name
   desktop       true when the desktop app runs on this machine
@@ -24,13 +27,10 @@ own. Who owns that worker decides what happens around a write:
   sync          CLI-only: wsUrl, httpBase, authorizeEndpoint, tokenEndpoint,
                 clientId (string, {"file"} or {"command"}), scope
 """
-import base64
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
-import re
 import secrets
 import shutil
 import socket
@@ -42,13 +42,14 @@ import urllib.parse
 import urllib.request
 import uuid
 
+import logseqcore as core
+from logseqcore import (  # noqa: F401  (also logseqdb's own API)
+    CALLBACK_URI, DATE, TASK_MARKER, TASK_STATUS, LogseqError, edn, escape_number_tags, escape_tree, links,
+    order_after, parse_task, preorder, split_refs, split_task_fields, transit_str,
+)
+
 CONFIG_PATH = os.environ.get("LOGSEQ_DB_CONFIG") or os.path.expanduser("~/.agent/logseq.json")
 STATE_DIR = os.path.expanduser("~/.cache/logseq-db")
-CALLBACK_URI = "http://localhost:8765/auth/callback"
-
-
-class LogseqError(RuntimeError):
-    pass
 
 
 def resolve_value(val):
@@ -101,34 +102,11 @@ def load_config(path=CONFIG_PATH):
         return Config(json.load(f))
 
 
+def insert_rows(blocks):
+    return core.insert_rows(blocks, lambda: str(uuid.uuid4()))
+
+
 # --- CLI ------------------------------------------------------------------
-
-
-def edn(value):
-    """Python value -> EDN. Strings starting with ':' are keywords."""
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if value is None:
-        return "nil"
-    if isinstance(value, uuid.UUID):
-        return f'#uuid "{value}"'
-    if isinstance(value, str):
-        if value.startswith(":") and " " not in value:
-            return value
-        return json.dumps(value, ensure_ascii=False)
-    if isinstance(value, (list, tuple)):
-        return "[" + " ".join(edn(v) for v in value) + "]"
-    if isinstance(value, dict):
-        return "{" + " ".join(f"{edn(k)} {edn(v)}" for k, v in value.items()) + "}"
-    raise TypeError(f"cannot encode {value!r} as EDN")
-
-
-def transit_str(text):
-    """A string as transit JSON reads it back: one starting with ~, ^ or `
-    would otherwise be taken for a tagged value."""
-    return "~" + text if text[:1] in ("~", "^", "`") else text
 
 
 class Cli:
@@ -137,25 +115,12 @@ class Cli:
         self.config_path = None if cfg.desktop else write_cli_config(cfg)
 
     def run(self, *args, graph=True, timeout_ms=120000):
-        cmd = list(self.cfg.cli) + list(args) + ["-o", "json", "--timeout-ms", str(timeout_ms)]
-        if graph:
-            cmd += ["-g", self.cfg.graph]
-        if self.config_path:
-            cmd += ["--config", self.config_path]
+        cmd = core.cli_command(self.cfg.cli, args, graph and self.cfg.graph, self.config_path, timeout_ms)
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_ms / 1000 + 30)
-        out = proc.stdout.strip()
-        try:
-            body = json.loads(out.splitlines()[-1]) if out else {}
-        except json.JSONDecodeError:
-            body = {}
-        if proc.returncode != 0 or body.get("status") != "ok":
-            message = (body.get("error") or {}).get("message") if isinstance(body.get("error"), dict) else None
-            raise LogseqError(f"logseq {' '.join(args[:2])} failed: {message or out or proc.stderr.strip()}")
-        return body.get("data")
+        return core.cli_data(args, proc.returncode, proc.stdout, proc.stderr)
 
     def query(self, q, inputs=None):
-        args = ["query", "--query", q] + (["--inputs", edn(inputs)] if inputs is not None else [])
-        return (self.run(*args) or {}).get("result")
+        return (self.run(*core.query_args(q, inputs)) or {}).get("result")
 
     def transact(self, tx):
         """Apply raw datoms through the worker's outliner, so they sync like an
@@ -194,21 +159,10 @@ class Cli:
           insert that went through. replace-empty-target? false keeps every
           uuid ours, and the empty block stays where it was."""
         target = self.query("[:find ?u . :in $ ?e :where [?e :block/uuid ?u]]", [target_id])
-        blocks = []
-        for u, parent, title in rows:
-            block = ["^ ", "~:block/uuid", "~u" + u, "~:block/title", transit_str(title)]
-            if parent:
-                block += ["~:block/parent", ["~:block/uuid", "~u" + parent]]
-            blocks.append(block)
-        opts = ["^ ", "~:sibling?", False, "~:bottom?", True, "~:keep-uuid?", True,
-                "~:replace-empty-target?", False, "~:outliner-op", "~:insert-blocks"]
-        self._outliner([["~:insert-blocks", [blocks, "~u" + target, opts]]])
-        found = dict(self.query("[:find ?u ?e :in $ [?u ...] :where [?e :block/uuid ?u]]",
-                                [[uuid.UUID(u) for u, _, _ in rows]]) or [])
-        missing = [u for u, _, _ in rows if u not in found]
-        if missing:
-            raise LogseqError(f"inserted blocks not found: {missing}")
-        return [found[u] for u, _, _ in rows]
+        self._outliner([core.insert_blocks_op(target, rows)])
+        found = self.query("[:find ?u ?e :in $ [?u ...] :where [?e :block/uuid ?u]]",
+                           [[uuid.UUID(u) for u, _, _ in rows]]) or []
+        return core.ids_in_order(rows, dict(found))
 
     def delete_blocks(self, block_uuids):
         self._outliner([["~:delete-blocks", [["~u" + u for u in block_uuids], ["^ "]]]])
@@ -217,42 +171,21 @@ class Cli:
         """Save the block's title with :block/refs to `ref_uuids` plus its
         tags, as the editor does. `upsert block --content` saves the title
         alone and `--update-tags` drops the refs a block has, so either leaves
-        its [[links]] pointing nowhere. save-block keeps the refs of an
-        unchanged title, so they also go in as plain datoms."""
-        uuid_ = self.query("[:find ?u . :in $ ?e :where [?e :block/uuid ?u]]", [block_id])
+        its [[links]] pointing nowhere."""
+        block_uuid = self.query("[:find ?u . :in $ ?e :where [?e :block/uuid ?u]]", [block_id])
         tags = self.query("[:find [?u ...] :in $ ?e :where [?e :block/tags ?t] [?t :block/uuid ?u]]", [block_id]) or []
-        refs = [["~:block/uuid", "~u" + u] for u in dict.fromkeys(list(ref_uuids) + tags)]
-        block = ["^ ", "~:block/uuid", "~u" + uuid_, "~:block/title", transit_str(title), "~:block/refs", refs]
-        ops = [["~:save-block", [block, ["^ "]]]]
-        if refs:
-            ops.append(["~:transact", [self._datoms([[block_id, "block/refs", r] for r in refs]), ["^ "]]])
-        self._outliner(ops)
+        self._outliner(core.save_block_ops(block_uuid, title, ref_uuids, tags))
 
     def _datoms(self, tx):
-        """Transit :db/add datoms naming entities by uuid, not db id: ops made
-        offline are replayed after the remote txs, where a db id can name
-        another entity, and the sync then drops the whole tx as a conflicting
-        upsert."""
-        ids = sorted({x for e, _, v in tx for x in (e, v) if isinstance(x, int) and not isinstance(x, bool)})
+        ids = core.tx_entity_ids(tx)
         rows = self.query("[:find ?e ?u :in $ [?e ...] :where [?e :block/uuid ?u]]", [ids]) if ids else []
-        uuids = dict(rows or [])
-        missing = [i for i in ids if i not in uuids]
-        if missing:
-            raise LogseqError(f"no uuid for entities {missing}")
-
-        def ref(x):
-            if isinstance(x, int) and not isinstance(x, bool):
-                return ["~:block/uuid", "~u" + uuids[x]]
-            return x
-
-        return [["~:db/add", ref(e), "~:" + a.lstrip(":"), ref(v)] for e, a, v in tx]
+        return core.datoms(tx, dict(rows or []))
 
     def _outliner(self, ops):
         server = worker(self)
         if not server:
             raise LogseqError(f"no worker is serving {self.cfg.graph}")
-        args = [server["repo"], ops, ["^ "]]
-        body = json.dumps({"method": "thread-api/apply-outliner-ops", "argsTransit": json.dumps(args)})
+        body = core.invoke_body(server["repo"], ops)
         req = urllib.request.Request(server["base-url"] + "/v1/invoke", data=body.encode(), method="POST",
                                      headers={"Content-Type": "application/json", "Accept": "application/json"})
         try:
@@ -265,20 +198,8 @@ class Cli:
 
 
 def write_cli_config(cfg):
-    """Render the CLI's config from logseq.json, for CLI-only machines.
-
-    The CLI otherwise talks to Logseq's own sync service and Cognito.
-    """
-    s = cfg.sync
-    fields = {
-        ":ws-url": s.get("wsUrl"),
-        ":http-base": s.get("httpBase"),
-        ":oauth-authorize-endpoint": s.get("authorizeEndpoint"),
-        ":oauth-token-endpoint": s.get("tokenEndpoint"),
-        ":oauth-client-id": resolve_value(s.get("clientId")),
-        ":oauth-scope": s.get("scope"),
-    }
-    text = edn({k: v for k, v in fields.items() if v}) + "\n"
+    """Write the CLI's config for a CLI-only machine, unless it is unchanged."""
+    text = core.cli_config_text(cfg.sync, resolve_value(cfg.sync.get("clientId")))
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     path = os.path.join(STATE_DIR, "cli.edn")
     try:
@@ -296,11 +217,7 @@ def write_cli_config(cfg):
 
 
 def worker(cli):
-    servers = (cli.run("server", "list", graph=False) or {}).get("servers") or []
-    for s in servers:
-        if s.get("graph") == cli.cfg.graph:
-            return s
-    return None
+    return core.find_server((cli.run("server", "list", graph=False) or {}).get("servers"), cli.cfg.graph)
 
 
 # How long a caught-up graph may keep a checksum that differs from the server's
@@ -311,8 +228,7 @@ DIVERGED_GRACE = 30
 def sync_and_wait(cli, timeout=300, start=True):
     if start:
         password = cli.cfg.e2ee_password()
-        args = ["sync", "start"] + (["--e2ee-password", password] if password else [])
-        cli.run(*args)
+        cli.run(*["sync", "start"] + (["--e2ee-password", password] if password else []))
     deadline = time.time() + timeout
     diverged_since = None
     while True:
@@ -324,27 +240,16 @@ def sync_and_wait(cli, timeout=300, start=True):
             if "timeout" not in str(e).lower() or time.time() > deadline:
                 raise
             continue
-        if st.get("last-error"):
-            raise LogseqError(f"sync failed: {st['last-error']}")
-        done = (st.get("pending-local") == 0
-                and st.get("local-checksum")
-                and st.get("local-checksum") == st.get("remote-checksum"))
-        if done:
+        now = time.time()
+
+        phase = core.sync_phase(st)
+        diverged_since, diverged = core.track_divergence(phase, diverged_since, now, DIVERGED_GRACE)
+
+        if phase == "done":
             return st
-        # Caught up with nothing left to send, yet the checksums differ: the
-        # local copy has drifted from the server and waiting will not fix it.
-        caught_up = (st.get("pending-local") == 0 and st.get("local-tx") is not None
-                     and st.get("local-tx") == st.get("remote-tx"))
-        if not caught_up:
-            diverged_since = None
-        elif diverged_since is None:
-            diverged_since = time.time()
-        elif time.time() - diverged_since > DIVERGED_GRACE:
-            raise LogseqError(
-                f"{cli.cfg.graph} on this machine has diverged from the server "
-                f"(checksum {st.get('local-checksum')} here, {st.get('remote-checksum')} there). "
-                f"Nothing is waiting to be sent; fetch it again with `logseq-db download --replace`.")
-        if time.time() > deadline:
+        if diverged:
+            raise core.diverged_error(cli.cfg.graph, st)
+        if now > deadline:
             raise LogseqError(f"sync did not settle within {timeout}s: {st}")
         time.sleep(1)
 
@@ -384,37 +289,13 @@ def session(cfg):
 # --- Graph lookups ----------------------------------------------------------
 
 
-WIKI = re.compile(r"\[\[([^\]]+)\]\]")
-BLOCK_REF = re.compile(r"\(\(([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)\)")
-DATE = re.compile(r"^\s*(?:\[\[)?(\d{4})-(\d{2})-(\d{2})(?:\]\])?\s*$")
-
-
-def split_refs(value):
-    """'[[a]] #b #[[c d]] e' -> ['a', 'b', 'c d', 'e']."""
-    out = []
-    for m in re.finditer(r"#\[\[([^\]]+)\]\]|\[\[([^\]]+)\]\]|#(\S+)", value):
-        out.append(next(g for g in m.groups() if g))
-    rest = re.sub(r"#\[\[[^\]]+\]\]|\[\[[^\]]+\]\]|#\S+", " ", value).strip()
-    if rest:
-        out.append(rest)
-    return out
-
-
 class Graph:
     def __init__(self, cli):
         self.cli = cli
         self._props = None
 
     def _load_props(self):
-        # Built-in properties are left out: their names (status, priority)
-        # collide with the user's and most take only their own closed values.
-        items = (self.cli.run("list", "property") or {}).get("items") or []
-        props = {}
-        for it in items:
-            if not it.get("db/ident", "").startswith("user.property/"):
-                continue
-            props.setdefault((it.get("block/title") or "").lower(), []).append(it)
-        self._props = props
+        self._props = core.property_index((self.cli.run("list", "property") or {}).get("items"))
 
     def property(self, name, sample=None):
         """(ident, type, cardinality) of the user property titled `name`.
@@ -425,15 +306,12 @@ class Graph:
             self._load_props()
         found = self._props.get(name.lower())
         if not found:
-            ptype = "date" if sample and DATE.match(sample) else "default"
-            self.cli.run("upsert", "property", "--name", name, "--type", ptype)
+            self.cli.run("upsert", "property", "--name", name, "--type", core.new_property_type(sample))
             self._load_props()
             found = self._props.get(name.lower()) or []
         if not found:
             raise LogseqError(f"could not create property {name!r}")
-        it = found[0]
-        card = "many" if it.get("db/cardinality", "").endswith("many") else "one"
-        return it["db/ident"], it.get("logseq.property/type", "default"), card
+        return core.property_spec(found[0])
 
     def choices(self, ident):
         """{title: id} of the property's choices; empty for a free-text one.
@@ -454,8 +332,7 @@ class Graph:
         return found
 
     def journal(self, y, m, d):
-        day = int(f"{y}{m}{d}")
-        found = self.cli.query(f"[:find [?j ...] :where [?j :block/journal-day {day}]]")
+        found = self.cli.query(f"[:find [?j ...] :where [?j :block/journal-day {core.journal_day(y, m, d)}]]")
         if found:
             return found[0]
         return self.cli.run("upsert", "page", "--page", f"{y}-{m}-{d}")["result"][0]
@@ -494,14 +371,7 @@ class Graph:
         found = self.cli.query(
             "[:find [(pull ?p [:db/id {:block/parent [:block/name {:block/parent 8}]}]) ...] "
             ":in $ ?n :where [?p :block/name ?n]]", [leaf]) or []
-        for entity in found:
-            chain, parent = [], entity.get("block/parent")
-            while parent:
-                chain.insert(0, parent.get("block/name", ""))
-                parent = parent.get("block/parent")
-            if chain[-len(parents):] == parents:
-                return entity["db/id"]
-        return None
+        return core.namespace_page(found, parents)
 
     def link(self, block_id, text):
         """Point the block's refs at what `text` links to."""
@@ -539,13 +409,7 @@ class Graph:
         if ptype in ("node", "page"):
             ids = [self.page(t) for t in split_refs(raw)]
             return ids if card == "many" else (ids[0] if ids else None)
-        if ptype == "number":
-            return float(raw) if "." in raw else int(raw)
-        if ptype == "checkbox":
-            return raw.strip().lower() in ("true", "yes", "1")
-        if ptype == "default":
-            return escape_number_tags(raw)
-        return raw
+        return core.literal_value(ptype, raw)
 
     def properties(self, props):
         """{'date': '[[2026-11-06]]', 'tags': '#x'} -> (property edn map, tag idents)."""
@@ -564,8 +428,7 @@ class Graph:
                 print(f"logseq-db: skipped property {name}: {e}", file=sys.stderr)
                 continue
             if ptype in ("default", "url") and self.choices(ident):
-                titles = [t.strip() for t in str(raw).split(",") if t.strip()] if card == "many" else [str(raw).strip()]
-                ids = [self.choice(ident, t) for t in titles]
+                ids = [self.choice(ident, t) for t in core.choice_titles(raw, card)]
                 values[":" + ident] = ids if card == "many" else ids[0]
                 continue
             values[":" + ident] = self.value(ptype, card, str(raw))
@@ -575,169 +438,16 @@ class Graph:
 # --- Writing ----------------------------------------------------------------
 
 
-# `#400` in text (a PR or issue number) reads as a tag once the block is
-# edited in the app and creates a page "400". `\#400` displays the same and
-# stays text. Code spans and fences are left as written.
-CODE = re.compile(r"```.*?```|`[^`\n]*`", re.S)
-NUMBER_TAG = re.compile(r"(?<![\\\w&/#])#(\d+)")
-
-
-def escape_number_tags(text):
-    out, last = [], 0
-    for m in CODE.finditer(text):
-        out.append(NUMBER_TAG.sub(r"\\#\1", text[last:m.start()]))
-        out.append(m.group(0))
-        last = m.end()
-    out.append(NUMBER_TAG.sub(r"\\#\1", text[last:]))
-    return "".join(out)
-
-
-# A file graph's `TODO text` is plain text to a DB graph; a task is a block
-# with the #Task tag and a status.
-TASK_MARKER = re.compile(r"^(TODO|LATER|DOING|NOW|DONE|CANCELED|CANCELLED)\s+")
-TASK_STATUS = {"TODO": "todo", "LATER": "todo", "DOING": "doing", "NOW": "doing",
-               "DONE": "done", "CANCELED": "canceled", "CANCELLED": "canceled"}
-
-
-# A block's status, priority and dates are the built-in properties of a Task.
-# They are not looked up as user properties (the user's own `Status` has the
-# same name); `upsert task` sets them.
-TASK_FIELDS = ("status", "priority", "deadline", "scheduled")
-PRIORITIES = ("low", "medium", "high", "urgent")
-# What `upsert task --status` takes (logseq-cli 2.0.2: backlog, canceled, doing,
-# done, in-review, todo). Waiting is one of this graph's own choices: the CLI
-# rejects it, so it is set as a property value afterwards.
-CLI_STATUS = {"backlog": "backlog", "todo": "todo", "later": "todo", "doing": "doing", "now": "doing",
-              "in progress": "doing", "in-progress": "doing", "in review": "in-review",
-              "in-review": "in-review", "done": "done", "canceled": "canceled", "cancelled": "canceled"}
-TASK_DATE = re.compile(r"^(?:\[\[)?(\d{4}-\d{2}-\d{2})(?:\]\])?$")
-
-
-def split_task_fields(props):
-    """(task fields, other properties) of a block's `properties`."""
-    task, rest = {}, {}
-    for key, raw in (props or {}).items():
-        if key.lower() in TASK_FIELDS:
-            task[key.lower()] = raw
-        else:
-            rest[key] = raw
-    return task, rest
-
-
-def parse_task(task, marker_status=None):
-    """The `upsert task` arguments for a block's task fields, and whether its
-    status is Waiting. An explicit status beats the TODO/DOING marker. Raises
-    LogseqError for a value the graph does not take, before anything is written."""
-    args, waiting = [], False
-    status = str(task.get("status") or "").strip()
-    if status:
-        key = status.lower()
-        if key in ("waiting", "wait"):
-            # Made a Task as Backlog first; Waiting replaces it.
-            args += ["--status", "backlog"]
-            waiting = True
-        elif key in CLI_STATUS:
-            args += ["--status", CLI_STATUS[key]]
-        else:
-            raise LogseqError(f"unknown status {status!r}; use backlog, todo, doing, waiting, in review, done or canceled")
-    elif marker_status:
-        args += ["--status", marker_status]
-    priority = str(task.get("priority") or "").strip()
-    if priority:
-        if priority.lower() not in PRIORITIES:
-            raise LogseqError(f"unknown priority {priority!r}; use low, medium, high or urgent")
-        args += ["--priority", priority.lower()]
-    for name in ("deadline", "scheduled"):
-        raw = str(task.get(name) or "").strip()
-        if raw:
-            m = TASK_DATE.match(raw)
-            if not m:
-                raise LogseqError(f"{name} {raw!r} is not a YYYY-MM-DD date")
-            args += [f"--{name}", m.group(1)]
-    return args, waiting
-
-
-def links(text):
-    """([[page]] names, ((block)) uuids) in `text`, outside code."""
-    plain = CODE.sub(" ", text)
-    return list(dict.fromkeys(WIKI.findall(plain))), list(dict.fromkeys(BLOCK_REF.findall(plain)))
-
-
-def escape_tree(blocks):
-    return [dict(node, content=escape_number_tags(node.get("content") or ""),
-                 children=escape_tree(node.get("children") or []))
-            for node in blocks]
-
-
-def preorder(blocks):
-    for node in blocks:
-        yield node
-        yield from preorder(node.get("children") or [])
-
-
-def insert_rows(blocks):
-    """(uuid, parent uuid or None, title) per block, in preorder. The title
-    drops a task marker, which becomes the block's status instead."""
-    rows = []
-
-    def walk(nodes, parent):
-        for node in nodes:
-            content = node.get("content") or ""
-            marker = TASK_MARKER.match(content)
-            row = (str(uuid.uuid4()), parent, content[marker.end():] if marker else content)
-            rows.append(row)
-            walk(node.get("children") or [], row[0])
-
-    walk(blocks, None)
-    return rows
-
-
-ORDER_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-
-
-def order_after(key):
-    """The :block/order key right after `key` (None: the first key).
-
-    Logseq orders siblings by fractional-indexing keys: a head character that
-    gives the length of an integer part in base 62 ("a" one digit, "b" two),
-    then an optional fraction. Incrementing the integer part sorts after any
-    fraction of the same integer."""
-    if not key:
-        return "a0"
-    head = key[0]
-    if "a" <= head <= "z":
-        length = ord(head) - ord("a") + 2
-    elif "A" <= head <= "Z":
-        length = ord("Z") - ord(head) + 2
-    else:
-        raise LogseqError(f"not an order key: {key!r}")
-    digits = list(key[1:length])
-    for i in reversed(range(len(digits))):
-        n = ORDER_DIGITS.index(digits[i]) + 1
-        if n < len(ORDER_DIGITS):
-            digits[i] = ORDER_DIGITS[n]
-            return head + "".join(digits)
-        digits[i] = "0"
-    if head == "Z":
-        return "a0"
-    if head == "z":
-        raise LogseqError(f"no order key after {key!r}")
-    head = chr(ord(head) + 1)
-    return head + "".join(digits + ["0"] if head > "a" else digits[1:])
-
-
 def write(cfg, page, properties=None, blocks=None, parent=None):
     """Upsert `page` (under the namespace page `parent`, if given), set its
     properties, append `blocks` (a tree of {content, children?, tags?,
     properties?}). A block's `properties` hold user properties by name, and
     the Task fields status, priority, deadline and scheduled. Returns (page id,
     block count)."""
-    blocks = escape_tree(blocks or [])
-    parsed = []
-    for node in preorder(blocks):
-        marker = TASK_MARKER.match(node.get("content") or "")
-        task, rest = split_task_fields(node.get("properties"))
-        parsed.append((parse_task(task, TASK_STATUS[marker.group(1)] if marker else None), rest))
+    blocks, parsed = core.prepare_blocks(blocks)
+    rows = insert_rows(blocks)
+    top = [u for u, parent_uuid, _ in rows if parent_uuid is None]
+
     with session(cfg) as cli:
         graph = Graph(cli)
         page_id = graph.page(page)
@@ -749,8 +459,6 @@ def write(cfg, page, properties=None, blocks=None, parent=None):
         if not blocks:
             return page_id, 0
 
-        rows = insert_rows(blocks)
-        top = [u for u, parent, _ in rows if parent is None]
         try:
             ids = cli.insert_blocks(page_id, rows)
             for block_id, node, (_, _, title), ((task_args, waiting), rest) in zip(ids, preorder(blocks), rows, parsed):
@@ -775,7 +483,6 @@ def set_task(cli, graph, block_id, task_args, waiting):
                {":logseq.property/status": graph.choice("logseq.property/status", "Waiting")}, [])
 
 
-UUID = re.compile(r"^\s*(?:\[\[|\(\()?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\]\]|\)\))?\s*$")
 TASK_READBACK = ("[:find (pull ?b [:block/title {:logseq.property/status [:block/title]} "
                  "{:logseq.property/priority [:block/title]}]) . :in $ ?u :where [?b :block/uuid ?u]]")
 
@@ -785,22 +492,16 @@ def update_task(cfg, ref, fields):
     scheduled), as `upsert task` does. `ref` is the block's uuid, bare or as
     [[uuid]] / ((uuid)). A bad value or an unknown block changes nothing.
     Returns {"uuid", "title", "status", "priority"} as read back afterwards."""
-    m = UUID.match(ref or "")
-    if not m:
-        raise LogseqError(f"{ref!r} is not a block uuid")
-    block_uuid = uuid.UUID(m.group(1))
-    task_args, waiting = parse_task(fields)
-    if not task_args:
-        raise LogseqError("nothing to change; give a status, priority, deadline or scheduled date")
+    block_uuid, task_args, waiting = core.task_change(ref, fields)
+
     with session(cfg) as cli:
         block_id = cli.query("[:find ?e . :in $ ?u :where [?e :block/uuid ?u]]", [block_uuid])
         if block_id is None:
             raise LogseqError(f"no block {block_uuid}")
         set_task(cli, Graph(cli), block_id, task_args, waiting)
-        found = cli.query(TASK_READBACK, [block_uuid]) or {}
-    return {"uuid": str(block_uuid), "title": found.get("block/title"),
-            "status": (found.get("logseq.property/status") or {}).get("block/title"),
-            "priority": (found.get("logseq.property/priority") or {}).get("block/title")}
+        found = cli.query(TASK_READBACK, [block_uuid])
+
+    return core.task_summary(block_uuid, found)
 
 
 def remove_inserted(cli, top_uuids):
@@ -848,58 +549,34 @@ def make_choices(cfg, name, dry_run=False):
                               "only a single text or url value can become a choice")
         rows = cli.query(
             "[:find ?o ?v ?u ?t :in $ ?p :where [?pe :db/ident ?p] [?o ?p ?v] [?v :block/uuid ?u] "
-            "[?v :block/title ?t] (not [?v :block/closed-value-property ?pe])]", [":" + ident]) or []
-        groups = {}
-        for owner, value, value_uuid, title in sorted(rows):
-            groups.setdefault(title, []).append((owner, value, value_uuid))
+            "[?v :block/title ?t] (not [?v :block/closed-value-property ?pe])]", [":" + ident])
+        groups = core.group_values(rows)
         counts = {title: len(group) for title, group in groups.items()}
         if dry_run or not groups:
             return counts
-
         existing = graph.choices(ident)
-        cli.make_choices(ident, [group[0][2] for title, group in groups.items() if title not in existing])
-        targets = {title: existing.get(title, group[0][1]) for title, group in groups.items()}
-        repoint = [[owner, ident, targets[title]]
-                   for title, group in groups.items() for owner, value, _ in group if value != targets[title]]
-        duplicates = [value_uuid
-                      for title, group in groups.items() for _, value, value_uuid in group if value != targets[title]]
-        for i in range(0, len(repoint), 200):
-            cli.transact(repoint[i:i + 200])
-        for i in range(0, len(duplicates), 200):
-            cli.delete_blocks(duplicates[i:i + 200])
+
+        new, repoint, duplicates = core.choices_plan(ident, groups, existing)
+
+        cli.make_choices(ident, new)
+        for batch in core.chunks(repoint, 200):
+            cli.transact(batch)
+        for batch in core.chunks(duplicates, 200):
+            cli.delete_blocks(batch)
         return counts
 
 
 def find_pages(cfg, date, tags):
     """Pages whose `date` is `date` (YYYY-MM-DD) and that carry one of `tags`,
     with their properties by title: [{"title", "properties": {name: text}}]."""
-    y, m, d = date.split("-")
-    day = int(f"{y}{m}{d}")
+    day = core.journal_day(*date.split("-"))
     with session(cfg) as cli:
-        graph = Graph(cli)
-        date_ident = graph.property("date")[0]
-        names = "#{" + " ".join(edn(t.lower()) for t in tags) + "}"
-        q = ("[:find [?p ...] :where "
-             f"[?p :{date_ident} ?j] [?j :block/journal-day {day}] "
-             "[?p :block/tags ?t] [?t :block/name ?tn] "
-             f"[(contains? {names} ?tn)]]")
-        page_ids = cli.query(q) or []
-        out = []
-        for pid in sorted(set(page_ids)):
-            # User property values are entities (a text value is a block of
-            # its own), so each value's title is its text.
-            rows = cli.query(
-                "[:find ?pt ?vt :where "
-                f"[{pid} ?a ?v] [(namespace ?a) ?ns] [(= ?ns \"user.property\")] "
-                "[?prop :db/ident ?a] [?prop :block/title ?pt] [?v :block/title ?vt]]") or []
-            title = cli.query(f"[:find [?t ...] :where [{pid} :block/title ?t]]") or [""]
-            props = {}
-            for pt, vt in rows:
-                if vt:
-                    props.setdefault(pt.lower(), []).append(vt)
-            out.append({"title": title[0],
-                        "properties": {k: " ".join(sorted(v)) for k, v in props.items()}})
-        return out
+        date_ident = Graph(cli).property("date")[0]
+        page_ids = cli.query(core.pages_query(date_ident, day, tags)) or []
+        pages = [(cli.query(f"[:find [?t ...] :where [{pid} :block/title ?t]]"),
+                  cli.query(core.page_properties_query(pid)))
+                 for pid in sorted(set(page_ids))]
+    return [core.page_summary(titles, rows) for titles, rows in pages]
 
 
 def available(cfg):
@@ -914,9 +591,7 @@ def available(cfg):
 
 
 def listed(cli):
-    graphs = cli.run("graph", "list", graph=False) or {}
-    names = graphs.get("graphs") or graphs.get("items") or []
-    return any((g if isinstance(g, str) else g.get("name") or g.get("graph")) == cli.cfg.graph for g in names)
+    return core.graph_listed(cli.run("graph", "list", graph=False), cli.cfg.graph)
 
 
 # The CLI creates an empty graph for any graph name it is given, and a failed
@@ -947,12 +622,6 @@ def downloaded(cli):
 # --- CLI-only setup -----------------------------------------------------------
 
 
-def _pkce():
-    verifier = secrets.token_urlsafe(48)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-    return verifier, challenge
-
-
 def _port_open(port, host="127.0.0.1"):
     with socket.socket() as s:
         s.settimeout(0.5)
@@ -975,23 +644,17 @@ def login(cfg, use_browser=True, out=sys.stdout, inp=sys.stdin):
     if not client_id:
         raise LogseqError(f"sync.clientId resolved to nothing: {describe_source(s.get('clientId'))}")
     state = secrets.token_urlsafe(24)
-    verifier, challenge = _pkce()
-    base = Cli(cfg).config_path
-    with open(base) as f:
-        text = f.read().rstrip().rstrip("}")
+    verifier = secrets.token_urlsafe(48)
+    with open(Cli(cfg).config_path) as f:
+        base_text = f.read()
+
+    url = core.authorize_url(s, client_id, state, core.pkce_challenge(verifier))
+    config_text = core.login_config_text(base_text, state, verifier)
+
     path = os.path.join(STATE_DIR, f"login-{os.getpid()}.edn")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
-        f.write(f"{text} :open-browser false :oauth-state {edn(state)} :oauth-code-verifier {edn(verifier)}}}\n")
-    url = s["authorizeEndpoint"] + "?" + urllib.parse.urlencode({
-        "response_type": "code",
-        "client_id": client_id,
-        "scope": s.get("scope") or "openid email profile offline_access",
-        "redirect_uri": CALLBACK_URI,
-        "state": state,
-        "code_challenge": challenge,
-        "code_challenge_method": "S256",
-    })
+        f.write(config_text)
     proc = subprocess.Popen(list(cfg.cli) + ["login", "--config", path, "-o", "json"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
@@ -1012,25 +675,16 @@ def login(cfg, use_browser=True, out=sys.stdout, inp=sys.stdin):
         if proc.poll() is None:
             print(f"Open this URL in a browser and sign in:\n\n{url}\n", file=out)
             print("Paste the URL the browser ends on (http://localhost:8765/auth/callback?...):", file=out)
-            callback = inp.readline().strip()
-            q = urllib.parse.parse_qs(urllib.parse.urlparse(callback).query)
-            if q.get("state", [""])[0] != state:
-                raise LogseqError("that URL is not this login's callback (state differs).")
+            callback = core.callback_query(inp.readline().strip(), state)
             with contextlib.suppress(OSError):
-                urllib.request.urlopen(CALLBACK_URI + "?" + urllib.parse.urlparse(callback).query, timeout=10).read()
+                urllib.request.urlopen(CALLBACK_URI + "?" + callback, timeout=10).read()
         stdout, stderr = proc.communicate(timeout=60)
     finally:
         if proc.poll() is None:
             proc.kill()
         with contextlib.suppress(OSError):
             os.unlink(path)
-    try:
-        body = json.loads(stdout.strip().splitlines()[-1])
-    except (json.JSONDecodeError, IndexError):
-        body = {}
-    if proc.returncode != 0 or body.get("status") != "ok":
-        raise LogseqError(f"logseq login failed: {stdout or stderr}")
-    return body.get("data") or {}
+    return core.login_data(proc.returncode, stdout, stderr)
 
 
 def _remove_graph(cli):

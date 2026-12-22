@@ -35,7 +35,7 @@ let
     doCheck = true;
     checkPhase = ''
       runHook preCheck
-      ${pkgs.python3}/bin/python3 tests/test_logseqdb.py
+      ${pkgs.python3}/bin/python3 -m unittest discover -s tests
       runHook postCheck
     '';
 
