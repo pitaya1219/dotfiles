@@ -79,6 +79,53 @@ def session_of(pane):
     return None
 
 
+def claude_session_cwd(session):
+    # Claude Code files a transcript under a directory named after the project
+    # path, but that name is a lossy encoding, so the working directory is read
+    # from the transcript itself (same as tools/agent-open). `--resume` finds a
+    # session only when started from that directory.
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    for transcript in (root / "projects").glob(f"*/{session}.jsonl"):
+        with open(transcript) as handle:
+            for _, line in zip(range(80), handle):
+                try:
+                    cwd = json.loads(line).get("cwd")
+                except ValueError:
+                    continue
+                if cwd:
+                    return cwd
+    return None
+
+
+def vibe_session_cwd(session):
+    # A session directory may carry its own VIBE_HOME, so those are searched
+    # alongside the shared one.
+    shared = Path(os.environ.get("VIBE_HOME") or Path.home() / ".vibe")
+    pattern = f"logs/session/session_*_{session}/meta.json"
+    candidates = list(shared.glob(pattern))
+    candidates += (Path.home() / "agent-sessions").glob(f"*/.vibe/{pattern}")
+    for meta in candidates:
+        try:
+            cwd = json.loads(meta.read_text()).get("environment", {}).get("working_directory")
+        except (OSError, ValueError):
+            continue
+        if cwd:
+            return cwd
+    return None
+
+
+SESSION_CWD = {"claude": claude_session_cwd, "vibe": vibe_session_cwd}
+session_cwds = {}
+
+
+def session_cwd(agent, session):
+    key = (agent, session)
+    if key not in session_cwds:
+        cwd = SESSION_CWD[agent](session)
+        session_cwds[key] = cwd if cwd and Path(cwd).is_dir() else None
+    return session_cwds[key]
+
+
 def pane_record(pane):
     record = {}
     session = session_of(pane)
@@ -92,6 +139,10 @@ def annotate(node, panes):
     # tree; pane ids die with the tab, the position in the tree does not.
     if node["type"] == "pane":
         node["resume"] = pane_record(panes.get(node.get("pane_id"), {}))
+        if node["resume"]:
+            cwd = session_cwd(node["resume"]["agent"], node["resume"]["session"])
+            if cwd:
+                node["cwd"] = cwd
         return
     annotate(node["first"], panes)
     annotate(node["second"], panes)
@@ -151,6 +202,13 @@ def push(path, entry):
     tmp.replace(path)
 
 
+def describe(node):
+    if node["type"] == "pane":
+        resume = node.get("resume")
+        return [(node.get("cwd"), f"{resume['agent']} {resume['session']}" if resume else None)]
+    return describe(node["first"]) + describe(node["second"])
+
+
 def log(directory, text):
     with open(directory / "watch.log", "a") as handle:
         handle.write(f"{time.strftime('%H:%M:%S')} {text}\n")
@@ -201,7 +259,7 @@ def watch(sock_path):
                     log(directory, f"{entry['tab_id']} closed: herdr-mirror's own tab, skipped")
                 else:
                     push(stack_path, entry)
-                    log(directory, f"{entry['tab_id']} closed: recorded ({entry.get('label')!r} in {entry['workspace_id']})")
+                    log(directory, f"{entry['tab_id']} closed: recorded ({entry.get('label')!r} in {entry['workspace_id']}) {describe(entry['root'])}")
 
 
 def strip_ids(node):
@@ -261,12 +319,15 @@ def restore(sock_path):
     }
     applied = call(sock_path, "layout.apply", params)["layout"]
 
+    directory = state_dir(sock_path)
+    log(directory, f"restored {entry.get('label')!r} into {focused}")
     for pane_id, resume in resumes(entry["root"], applied["root"]):
+        command = f"{resume['agent']} --resume {resume['session']}"
         if wait_for_idle_shell(sock_path, pane_id):
-            call(sock_path, "pane.send_text", {
-                "pane_id": pane_id,
-                "text": f"{resume['agent']} --resume {resume['session']}\n",
-            })
+            call(sock_path, "pane.send_text", {"pane_id": pane_id, "text": command + "\n"})
+            log(directory, f"{pane_id}: sent `{command}`")
+        else:
+            log(directory, f"{pane_id}: shell busy, did not send `{command}`")
 
 
 def main():
