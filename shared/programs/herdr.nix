@@ -39,6 +39,16 @@ let
       --subst-var-by python3 ${pkgs.python3}/bin/python3
   '';
 
+  # herdr announces a closed tab by id alone, so this plugin watches the open
+  # tabs from its [[startup]] hook and keeps the layout and agent sessions of
+  # whichever one closes; its restore action reopens the last of them.
+  restoreTabPlugin = pkgs.runCommand "herdr-restore-tab-plugin" { } ''
+    mkdir -p "$out"
+    cp ${../../tools/herdr-restore-tab/restore-tab.py} "$out/restore-tab.py"
+    substitute ${../../tools/herdr-restore-tab/herdr-plugin.toml} "$out/herdr-plugin.toml" \
+      --subst-var-by python3 ${pkgs.python3}/bin/python3
+  '';
+
   # The theme picker saves by editing config.toml in place, which a read-only
   # store symlink refuses. Merged in instead of linked, so whatever herdr
   # writes back survives a rebuild; see lib/merged-config.nix.
@@ -162,6 +172,8 @@ in
           { key = "prefix+alt+c"; type = "plugin_action"; command = "mirror.remote-new-tab"; description = "Mirror: new remote tab"; }
           { key = "prefix+alt+v"; type = "plugin_action"; command = "mirror.remote-split-right"; description = "Mirror: split remote right"; }
           { key = "prefix+alt+minus"; type = "plugin_action"; command = "mirror.remote-split-down"; description = "Mirror: split remote down"; }
+          # Counterpart to the built-in prefix+shift+x (close tab).
+          { key = "prefix+u"; type = "plugin_action"; command = "restore-tab.restore"; description = "Restore the closed tab"; }
           # Copy mode yanks, but herdr has no paste action to pair with it
           # (still true in 0.8.2), so prefix+] injects the text through the
           # socket API instead. See scripts/herdr-paste.py for why it goes
@@ -229,6 +241,12 @@ in
     export PATH="${pkgs.herdr}/bin:$PATH"
     herdr plugin link ${vibeResumePlugin} >/dev/null ||
       echo "herdr vibe-resume plugin link failed, continuing"
+  '';
+
+  home.activation.linkHerdrRestoreTab = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    export PATH="${pkgs.herdr}/bin:$PATH"
+    herdr plugin link ${restoreTabPlugin} >/dev/null ||
+      echo "herdr restore-tab plugin link failed, continuing"
   '';
 
   home.activation.installHerdrConfig = mergedConfig.activation {

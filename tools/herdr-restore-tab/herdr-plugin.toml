@@ -1,0 +1,16 @@
+id = "restore-tab"
+name = "Restore tab"
+version = "0.1.0"
+min_herdr_version = "0.9.5"
+description = "Reopen the most recently closed tab with its layout and agent sessions"
+platforms = ["macos", "linux"]
+
+# Same shape as vibe-resume: absolute interpreter, relative script.
+[[startup]]
+command = ["@python3@", "restore-tab.py", "watch"]
+
+[[actions]]
+id = "restore"
+title = "Restore closed tab"
+description = "Reopen the most recently closed tab"
+command = ["@python3@", "restore-tab.py", "restore"]
