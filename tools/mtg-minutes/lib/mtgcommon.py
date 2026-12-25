@@ -31,10 +31,10 @@ MODELS = {
 # バッチ文字起こし用の VAD モデル(silero)。whisper-cli --vad に渡す。
 VAD_MODEL = MODEL_DIR / "ggml-silero-v5.1.2.bin"
 
-# Live captions run ReazonSpeech (k2 Zipformer, int8) through sherpa-onnx, in
+# Live captions run Kanaria v1.0 (RNN-T, int8 encoder) through sherpa-onnx, in
 # this process. nix places the files; see shared/programs/mtg-minutes.nix.
 LIVE_MODEL_DIR = Path.home() / ".cache/mtg-minutes/models"
-LIVE_ASR_DIR = LIVE_MODEL_DIR / "reazonspeech"
+LIVE_ASR_DIR = LIVE_MODEL_DIR / "kanaria"
 LIVE_VAD_MODEL = LIVE_MODEL_DIR / "silero_vad.onnx"
 SAMPLE_RATE = 16000
 VAD_WINDOW = 512
@@ -45,6 +45,11 @@ LIVE_MIN_SILENCE_SEC = 0.35
 LIVE_MAX_SPEECH_SEC = 12.0
 LIVE_VAD_THOLD = 0.5
 LIVE_ASR_THREADS = 4
+# What Kanaria's reference code does to an utterance before the filterbank;
+# sherpa-onnx does none of it.
+LIVE_PAD_SAMPLES = 5120
+LIVE_FADE_SAMPLES = 160
+LIVE_PEAK = 0.95
 
 LIVE_LOG_DIR = Path.home() / "Documents/mtg-minutes/live"
 
@@ -337,11 +342,13 @@ def load_recognizer():
             import sherpa_onnx
 
             _recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=str(LIVE_ASR_DIR / "encoder.int8.onnx"),
-                decoder=str(LIVE_ASR_DIR / "decoder.int8.onnx"),
-                joiner=str(LIVE_ASR_DIR / "joiner.int8.onnx"),
+                encoder=str(LIVE_ASR_DIR / "encoder.q8.onnx"),
+                decoder=str(LIVE_ASR_DIR / "decoder.onnx"),
+                joiner=str(LIVE_ASR_DIR / "joiner.onnx"),
                 tokens=str(LIVE_ASR_DIR / "tokens.txt"),
                 num_threads=LIVE_ASR_THREADS,
+                decoding_method="modified_beam_search",
+                max_active_paths=4,
             )
         return _recognizer
 
@@ -351,6 +358,22 @@ def release_recognizer():
     global _recognizer
     with _recognizer_lock:
         _recognizer = None
+
+
+def prepare_utterance(samples):
+    """Fade the edges, scale to a fixed peak and pad with silence."""
+    import numpy as np
+
+    x = np.array(samples, dtype=np.float32)
+    n = min(LIVE_FADE_SAMPLES, len(x))
+    if n:
+        ramp = np.arange(n, dtype=np.float32) / n
+        x[:n] *= ramp
+        x[-n:] *= ramp[::-1]
+        peak = np.abs(x).max()
+        if peak > np.finfo(np.float32).eps:
+            x *= LIVE_PEAK / peak
+    return np.pad(x, LIVE_PAD_SAMPLES)
 
 
 def _build_vad(threshold):
@@ -462,7 +485,7 @@ class LiveTranscriber:
             vad.pop()
             with _decode_lock:
                 stream = recognizer.create_stream()
-                stream.accept_waveform(SAMPLE_RATE, samples)
+                stream.accept_waveform(SAMPLE_RATE, prepare_utterance(samples))
                 recognizer.decode_stream(stream)
                 text = stream.result.text.strip()
             if text and self.on_utterance is not None:

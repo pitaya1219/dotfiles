@@ -61,7 +61,7 @@ OBS の2トラック録音(§2)を録音元にすることもできるが、`mtg
 |--------|----------|------|
 | **whisper large-v3-turbo q4_k** (約450MB) | `~/.cache/whisper-cpp/models/` | `mtg-minutes` の文字起こし |
 | **silero VAD** (ggml, 約0.9MB) | 同上 | `mtg-minutes` が発話区間の切り出しに使う(下記) |
-| **ReazonSpeech** (k2 Zipformer int8, 約73MB) | `~/.cache/mtg-minutes/models/reazonspeech/` | ライブ字幕(`mtg` / `mtg-live` / `mtg-self` / `voice-in`) |
+| **Kanaria v1.0** (RNN-T int8, 約290MB) | `~/.cache/mtg-minutes/models/kanaria/` | ライブ字幕(`mtg` / `mtg-live` / `mtg-self` / `voice-in`) |
 | **silero VAD** (onnx) | `~/.cache/mtg-minutes/models/` | ライブ字幕の発話区切り |
 
 ### 録音の文字起こしを q4_k にしている理由
@@ -238,7 +238,7 @@ mtg --list                   # デバイス一覧(録音用 / 字幕用の両方
 
 - `mtg-setup` 相当の点検を回し、必要なら OBS を起動する(§前提の点検)
 - `mtg-rec` をサブプロセスとして起動し、2トラック `.mkv` を `~/Movies` に録音
-- BlackHole 2ch / 16ch をこのプロセス内で開き、sherpa-onnx(ReazonSpeech)でライブ字幕
+- BlackHole 2ch / 16ch をこのプロセス内で開き、sherpa-onnx(Kanaria)でライブ字幕
 - Ctrl-C で全部止め、`--minutes` があれば `mtg-minutes` に引き渡す
 - 点検で OBS を起動していたら、最後に OBS を終了する
 
@@ -265,19 +265,31 @@ mtg-minutes --transcript ~/Documents/mtg-minutes/live/live_20260731_100000.txt -
 
 ### エンジン
 
-ライブ字幕は whisper ではなく **sherpa-onnx + ReazonSpeech(int8)** で回す。
+ライブ字幕は whisper ではなく **sherpa-onnx + Kanaria v1.0(int8、ビーム幅 4)** で回す。
 whisper-stream と比べて(M3・同じ会議音声での実測):
 
-| | whisper-stream (turbo) | sherpa-onnx (ReazonSpeech) |
+| | whisper-stream (turbo) | sherpa-onnx (Kanaria) |
 |---|---|---|
 | 話し終えてから字幕まで | 約 5 秒(1 秒の無音待ち + 10 秒窓の推論 3.6〜4.9 秒) | 1 秒弱 |
 | 同じ発言の重複 | 10 秒窓を読み直すので出る | 出ない(区切った発話を1度だけ認識) |
 | 無音への幻聴 | 「ご視聴ありがとうございました」等 | 出ない |
-| 両サイド分の常駐 | 約 1 GB(GPU) | 約 260 MB(CPU。認識器は両サイドで1つを共有) |
+| 両サイド分の常駐 | 約 1 GB(GPU) | 約 570 MB(CPU。認識器は両サイドで1つを共有) |
 
-精度は whisper turbo とおおむね同等で、細部の拾いは turbo がやや上。
-議事録は録音からの whisper 文字起こしで作るので、ライブ字幕の精度は表示と、
-録音が無いときの `--transcript` 経由にしか効かない。
+以前の ReazonSpeech(k2 int8)との比較。会議2件・3トラックの同じ音声を同じ VAD で
+区切り、whisper turbo の文字起こしのうち何割の文字が字幕にも出たかを数えた(M3):
+
+| | ReazonSpeech | Kanaria |
+|---|---|---|
+| whisper と一致した文字 | 56〜62% | 72〜83% |
+| 1発話の認識(中央値) | 0.02〜0.06 秒 | 0.05〜0.18 秒 |
+| ピークメモリ | 約 330 MB | 約 570 MB |
+
+差の多くは、ReazonSpeech が発話の頭や途中を落としていた分。
+
+録音の文字起こしは whisper のまま。Kanaria は固有名詞や専門用語で whisper に劣り
+(「ウォーターフォール」→「ウォーターホール」)、英字の略語は小文字やカタカナになる
+(`AI` → `ai`)。ライブ字幕の精度は表示と `voice-in`、録音が無いときの
+`--transcript` 経由にしか効かない。
 
 ### 停止まわり
 
@@ -760,7 +772,8 @@ voice-in --device UAB-80    # OBS を経由せず生マイクから拾う
   `--log-text`。
 - **一息が 12 秒を超えるとそこで区切って送る**。長く喋っても落ちはしないが、
   文の途中で区切れる。
-- **日本語専用**。モデル(ReazonSpeech)が日本語向けなので、英語を喋っても崩れる。
+- **日本語専用**。モデル(Kanaria)が日本語向けなので、英語を喋っても崩れる。
+  英字の略語も小文字やカタカナで入ることがある。
 
 ---
 

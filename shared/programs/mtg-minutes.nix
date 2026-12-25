@@ -52,23 +52,25 @@ let
     };
   };
 
-  # Live captions (mtg / mtg-live / mtg-self / voice-in): ReazonSpeech through
-  # sherpa-onnx. The release tarball also carries fp32/fp16 weights and test
-  # audio (418MB); only the int8 transducer the scripts load is kept.
-  reazonspeech = pkgs.runCommand "reazonspeech-ja-en-2025-01-17-int8" {
-    src = pkgs.fetchurl {
-      url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17.tar.bz2";
-      hash = "sha256-3AN1hgjAKA4svKrEWXRn/8+EauCwZDbxcGc4oR2ob10=";
-    };
-  } ''
-    tar -xjf $src
-    d=sherpa-onnx-zipformer-ja-en-reazonspeech-2025-01-17
-    mkdir -p $out
-    for part in encoder decoder joiner; do
-      cp $d/$part-epoch-35-avg-1.int8.onnx $out/$part.int8.onnx
-    done
-    cp $d/tokens.txt $out/
-  '';
+  # Live captions (mtg / mtg-live / mtg-self / voice-in): Kanaria v1.0 through
+  # sherpa-onnx. Same revision as homelab's kanaria-stt.
+  kanaria =
+    let
+      rev = "3aa46a13011f357e7acb029e1ab0b4fa0986036a";
+      fetch = name: sha256: {
+        inherit name;
+        path = pkgs.fetchurl {
+          url = "https://huggingface.co/Parakeet-Inc/kanaria/resolve/${rev}/onnx/v1_0/${name}";
+          inherit sha256;
+        };
+      };
+    in
+    pkgs.linkFarm "kanaria-v1.0" [
+      (fetch "encoder.q8.onnx" "462b7554baad4a64ec9272cfe5126904c296c5be7e6ca6ada9aa4709d33af115")
+      (fetch "decoder.onnx" "c707b1ec5a984187731492ffe7fdcf71d07c3100d00994df95407dd0814b456b")
+      (fetch "joiner.onnx" "d5adbd7cc44de800307c89b55dfc3f6aa7888b071c553e367618c563d5f9071e")
+      (fetch "tokens.txt" "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254")
+    ];
 
   liveVadModel = pkgs.fetchurl {
     url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
@@ -283,7 +285,7 @@ in
       (name: drv: lib.nameValuePair ".cache/whisper-cpp/models/${name}" { source = drv; })
       whisperModels
     // {
-      ".cache/mtg-minutes/models/reazonspeech".source = reazonspeech;
+      ".cache/mtg-minutes/models/kanaria".source = kanaria;
       ".cache/mtg-minutes/models/silero_vad.onnx".source = liveVadModel;
     };
 

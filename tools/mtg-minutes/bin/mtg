@@ -7,7 +7,7 @@ mtg — 会議を録音しながら、自分と相手の発言を1つのター�
 
     mtg ─┬─ mtg-rec  をサブプロセスで起動 ── 2トラック .mkv を ~/Movies へ
          ├─ BlackHole 2ch  ── 自分の字幕  ┐ このプロセス内の sherpa-onnx
-         └─ BlackHole 16ch ── 相手の字幕  ┘ (ReazonSpeech)で認識する
+         └─ BlackHole 16ch ── 相手の字幕  ┘ (Kanaria)で認識する
 
 表示例:
     [00:12] 相手: 来週のリリースなんですけど

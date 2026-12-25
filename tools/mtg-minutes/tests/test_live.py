@@ -127,6 +127,17 @@ def main():
     # Stopping mid-utterance still delivers it (7 windows: 2 cut + the remaining 1 on flush)
     ok &= check(len(got) == 3, "停止時に途中の発話も確定させる")
 
+    # Preprocessing: silence around the speech, faded edges, fixed peak
+    quiet = np.full(4000, 0.01, dtype=np.float32)
+    x = mtgcommon.prepare_utterance(quiet)
+    pad = mtgcommon.LIVE_PAD_SAMPLES
+    ok &= check(len(x) == 4000 + 2 * pad and not x[:pad].any() and not x[-pad:].any(),
+                "発話の前後に無音を足す")
+    ok &= check(x[pad] == 0 and abs(x.max() - mtgcommon.LIVE_PEAK) < 1e-6,
+                "端をフェードし、小声でもピークを揃える")
+    ok &= check(np.all(quiet == np.float32(0.01)), "渡された音声は書き換えない")
+    ok &= check(not mtgcommon.prepare_utterance(np.zeros(4000)).any(), "無音は無音のまま返す")
+
     # A failure inside the worker is reported, not swallowed
     tr = mtgcommon.LiveTranscriber("self", "x", session_zero=0.0, on_utterance=lambda *a: None)
     tr._t_zero = 0.0

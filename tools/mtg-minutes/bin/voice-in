@@ -3,7 +3,7 @@
 voice-in - dictate at any moment straight into whatever app has focus.
 
 The audio goes through neither macOS dictation (which uploads to Apple) nor
-Claude's; it is processed locally by sherpa-onnx (ReazonSpeech). Only finalized
+Claude's; it is processed locally by sherpa-onnx (Kanaria). Only finalized
 text reaches the app.
 
     microphone -> OBS (RNNoise) -> BlackHole 2ch
