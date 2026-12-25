@@ -192,6 +192,10 @@ MINUTES_PROMPT = """\
 """
 
 
+NUMBERS_NOTICE = ("> 数値は自動文字起こしによるもので、小数点が落ちていることがある"
+                  "(3.8億円 → 38億円)。金額・比率・数量は録音や資料で確認すること。")
+
+
 def generate_minutes(transcript, cfg):
     prompt = MINUTES_PROMPT.format(transcript=transcript)
     try:
@@ -205,7 +209,8 @@ def generate_minutes(transcript, cfg):
     if res.returncode != 0:
         warn(f"claude 実行失敗 (rc={res.returncode}): {res.stderr.strip()[:300]}")
         return None
-    return res.stdout.strip()
+    minutes = res.stdout.strip()
+    return f"{NUMBERS_NOTICE}\n\n{minutes}" if minutes else None
 
 
 # ---------------------------------------------------------------------------

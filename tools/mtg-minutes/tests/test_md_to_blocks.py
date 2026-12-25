@@ -5,9 +5,11 @@
 """
 import importlib.machinery
 import importlib.util
+import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "lib"))
@@ -27,6 +29,13 @@ class MdToBlocksTest(unittest.TestCase):
         md = "## 決定事項\n- TODOS の扱いを決めた\n- [リンク](https://example.com)"
         items = [c["content"] for c in mtg_minutes.md_to_blocks(md)[0]["children"]]
         self.assertEqual(items, ["TODOS の扱いを決めた", "[リンク](https://example.com)"])
+
+    def test_minutes_open_with_the_numbers_notice(self):
+        done = subprocess.CompletedProcess([], 0, stdout="## 概要\n要約\n", stderr="")
+        with mock.patch.object(mtg_minutes.subprocess, "run", return_value=done):
+            md = mtg_minutes.generate_minutes("発言", {"claude_bin": "claude"})
+        blocks = [b["content"] for b in mtg_minutes.md_to_blocks(md)]
+        self.assertEqual(blocks, [mtg_minutes.NUMBERS_NOTICE, "## 概要"])
 
 
 if __name__ == "__main__":
