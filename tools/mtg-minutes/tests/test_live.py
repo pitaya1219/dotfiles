@@ -127,13 +127,22 @@ def main():
     # Stopping mid-utterance still delivers it (7 windows: 2 cut + the remaining 1 on flush)
     ok &= check(len(got) == 3, "停止時に途中の発話も確定させる")
 
+    # Batch: the same plumbing over a whole recording, cut at the end too
+    keep = mtgcommon.load_recognizer, mtgcommon._build_vad
+    mtgcommon.load_recognizer = FakeRecognizer
+    mtgcommon._build_vad = lambda *a: FakeVad(3)
+    batch = list(mtgcommon.transcribe_samples(np.zeros(W * 4 + 10, dtype=np.float32)))
+    mtgcommon.load_recognizer, mtgcommon._build_vad = keep
+    ok &= check(batch == [(0.0, "発話1"), (3 * W / mtgcommon.SAMPLE_RATE, "発話2")],
+                "録音の文字起こしは開始秒と本文を返し、末尾の発話も落とさない")
+
     # Preprocessing: silence around the speech, faded edges, fixed peak
     quiet = np.full(4000, 0.01, dtype=np.float32)
     x = mtgcommon.prepare_utterance(quiet)
-    pad = mtgcommon.LIVE_PAD_SAMPLES
+    pad = mtgcommon.PAD_SAMPLES
     ok &= check(len(x) == 4000 + 2 * pad and not x[:pad].any() and not x[-pad:].any(),
                 "発話の前後に無音を足す")
-    ok &= check(x[pad] == 0 and abs(x.max() - mtgcommon.LIVE_PEAK) < 1e-6,
+    ok &= check(x[pad] == 0 and abs(x.max() - mtgcommon.PEAK) < 1e-6,
                 "端をフェードし、小声でもピークを揃える")
     ok &= check(np.all(quiet == np.float32(0.01)), "渡された音声は書き換えない")
     ok &= check(not mtgcommon.prepare_utterance(np.zeros(4000)).any(), "無音は無音のまま返す")

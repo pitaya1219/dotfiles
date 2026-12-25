@@ -23,19 +23,12 @@ from pathlib import Path
 
 CONFIG_FILE = Path.home() / ".config/mtg-minutes/config.json"
 
-MODEL_DIR = Path.home() / ".cache/whisper-cpp/models"
-MODELS = {
-    "turbo":  MODEL_DIR / "ggml-large-v3-turbo-q4_k.bin",
-}
-
-# バッチ文字起こし用の VAD モデル(silero)。whisper-cli --vad に渡す。
-VAD_MODEL = MODEL_DIR / "ggml-silero-v5.1.2.bin"
-
-# Live captions run Kanaria v1.0 (RNN-T, int8 encoder) through sherpa-onnx, in
-# this process. nix places the files; see shared/programs/mtg-minutes.nix.
-LIVE_MODEL_DIR = Path.home() / ".cache/mtg-minutes/models"
-LIVE_ASR_DIR = LIVE_MODEL_DIR / "kanaria"
-LIVE_VAD_MODEL = LIVE_MODEL_DIR / "silero_vad.onnx"
+# Live captions and mtg-minutes both run Kanaria v1.0 (RNN-T, int8 encoder)
+# through sherpa-onnx, in the calling process. nix places the files; see
+# shared/programs/mtg-minutes.nix.
+MODEL_DIR = Path.home() / ".cache/mtg-minutes/models"
+ASR_DIR = MODEL_DIR / "kanaria"
+VAD_MODEL = MODEL_DIR / "silero_vad.onnx"
 SAMPLE_RATE = 16000
 VAD_WINDOW = 512
 # 0.35s endpointing and a 12s cap are hayamimi's tuned values for broadcast
@@ -44,12 +37,17 @@ VAD_WINDOW = 512
 LIVE_MIN_SILENCE_SEC = 0.35
 LIVE_MAX_SPEECH_SEC = 12.0
 LIVE_VAD_THOLD = 0.5
-LIVE_ASR_THREADS = 4
+# A recording has no caption to hurry for, so utterances are cut longer: more
+# context per decode. Kanaria takes at most 60s, and the VAD can overrun its cap
+# by a few seconds.
+BATCH_MIN_SILENCE_SEC = 0.6
+BATCH_MAX_SPEECH_SEC = 25.0
+ASR_THREADS = 4
 # What Kanaria's reference code does to an utterance before the filterbank;
 # sherpa-onnx does none of it.
-LIVE_PAD_SAMPLES = 5120
-LIVE_FADE_SAMPLES = 160
-LIVE_PEAK = 0.95
+PAD_SAMPLES = 5120
+FADE_SAMPLES = 160
+PEAK = 0.95
 
 LIVE_LOG_DIR = Path.home() / "Documents/mtg-minutes/live"
 
@@ -342,11 +340,11 @@ def load_recognizer():
             import sherpa_onnx
 
             _recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=str(LIVE_ASR_DIR / "encoder.q8.onnx"),
-                decoder=str(LIVE_ASR_DIR / "decoder.onnx"),
-                joiner=str(LIVE_ASR_DIR / "joiner.onnx"),
-                tokens=str(LIVE_ASR_DIR / "tokens.txt"),
-                num_threads=LIVE_ASR_THREADS,
+                encoder=str(ASR_DIR / "encoder.q8.onnx"),
+                decoder=str(ASR_DIR / "decoder.onnx"),
+                joiner=str(ASR_DIR / "joiner.onnx"),
+                tokens=str(ASR_DIR / "tokens.txt"),
+                num_threads=ASR_THREADS,
                 decoding_method="modified_beam_search",
                 max_active_paths=4,
             )
@@ -365,28 +363,56 @@ def prepare_utterance(samples):
     import numpy as np
 
     x = np.array(samples, dtype=np.float32)
-    n = min(LIVE_FADE_SAMPLES, len(x))
+    n = min(FADE_SAMPLES, len(x))
     if n:
         ramp = np.arange(n, dtype=np.float32) / n
         x[:n] *= ramp
         x[-n:] *= ramp[::-1]
         peak = np.abs(x).max()
         if peak > np.finfo(np.float32).eps:
-            x *= LIVE_PEAK / peak
-    return np.pad(x, LIVE_PAD_SAMPLES)
+            x *= PEAK / peak
+    return np.pad(x, PAD_SAMPLES)
 
 
-def _build_vad(threshold):
+def _build_vad(threshold, min_silence=LIVE_MIN_SILENCE_SEC, max_speech=LIVE_MAX_SPEECH_SEC):
     import sherpa_onnx
 
     cfg = sherpa_onnx.VadModelConfig(sample_rate=SAMPLE_RATE, num_threads=1)
-    cfg.silero_vad.model = str(LIVE_VAD_MODEL)
+    cfg.silero_vad.model = str(VAD_MODEL)
     cfg.silero_vad.threshold = threshold
-    cfg.silero_vad.min_silence_duration = LIVE_MIN_SILENCE_SEC
+    cfg.silero_vad.min_silence_duration = min_silence
     cfg.silero_vad.min_speech_duration = 0.25
-    cfg.silero_vad.max_speech_duration = LIVE_MAX_SPEECH_SEC
+    cfg.silero_vad.max_speech_duration = max_speech
     cfg.silero_vad.window_size = VAD_WINDOW
-    return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=30)
+    return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=60)
+
+
+def _drain(recognizer, vad):
+    """Recognize every finished utterance, yielding (start sample, text)."""
+    while not vad.empty():
+        seg = vad.front
+        samples, start = seg.samples, seg.start
+        vad.pop()
+        with _decode_lock:
+            stream = recognizer.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, prepare_utterance(samples))
+            recognizer.decode_stream(stream)
+            text = stream.result.text.strip()
+        if text:
+            yield start, text
+
+
+def transcribe_samples(samples):
+    """Recognize a whole 16kHz mono recording, yielding (start seconds, text)."""
+    recognizer = load_recognizer()
+    vad = _build_vad(LIVE_VAD_THOLD, BATCH_MIN_SILENCE_SEC, BATCH_MAX_SPEECH_SEC)
+    for i in range(0, len(samples) - VAD_WINDOW + 1, VAD_WINDOW):
+        vad.accept_waveform(samples[i:i + VAD_WINDOW])
+        for start, text in _drain(recognizer, vad):
+            yield start / SAMPLE_RATE, text
+    vad.flush()
+    for start, text in _drain(recognizer, vad):
+        yield start / SAMPLE_RATE, text
 
 
 class LiveTranscriber:
@@ -479,16 +505,8 @@ class LiveTranscriber:
             self.error = f"{type(e).__name__}: {e}"
 
     def _drain(self, recognizer, vad):
-        while not vad.empty():
-            seg = vad.front
-            samples, start = seg.samples, seg.start
-            vad.pop()
-            with _decode_lock:
-                stream = recognizer.create_stream()
-                stream.accept_waveform(SAMPLE_RATE, prepare_utterance(samples))
-                recognizer.decode_stream(stream)
-                text = stream.result.text.strip()
-            if text and self.on_utterance is not None:
+        for start, text in _drain(recognizer, vad):
+            if self.on_utterance is not None:
                 t = (self._t_zero - self.session_zero) + start / SAMPLE_RATE
                 self.on_utterance(self.side, t, text)
 

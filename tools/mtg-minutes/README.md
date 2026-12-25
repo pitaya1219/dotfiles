@@ -3,7 +3,7 @@
 会議を録音し、**話者ラベル付き文字起こし** と **議事録** を生成して Logseq に会議ページを
 自動作成するローカルツール群。会議中は自分/相手の発言をライブ字幕として画面に流せる。
 
-- **音声処理は全てローカル**。録音の文字起こしは whisper.cpp(Metal)、ライブ字幕は sherpa-onnx(CPU)。Claudeに渡すのは最終テキストのみ。
+- **音声処理は全てローカル**。文字起こしは録音もライブ字幕も sherpa-onnx + Kanaria v1.0(CPU)。Claudeに渡すのは最終テキストのみ。
 - 既存のノイズキャンセリング構成([[Macでノイズキャンセリング環境を構築する]])をそのまま録音機として活用。
 
 ## コマンド一覧
@@ -27,7 +27,7 @@
         ┌ BlackHole 2ch (自分) ┬─ ffmpeg ─────┐
 mtg ────┤                      └─ sherpa-onnx ─ 字幕(自分)
         │                                     ├─ 2トラック .mkv ─ mtg-minutes ─┬ transcript.txt
-        └ BlackHole 16ch (相手)┬─ ffmpeg ─────┘   (whisper.cpp)                ├ minutes.md
+        └ BlackHole 16ch (相手)┬─ ffmpeg ─────┘   (sherpa-onnx)                ├ minutes.md
                                └─ sherpa-onnx ─ 字幕(相手)                     └ Logseq 会議ページ
 ```
 
@@ -49,8 +49,7 @@ OBS の2トラック録音(§2)を録音元にすることもできるが、`mtg
 | ツール | 用途 | 確認 |
 |--------|------|------|
 | ffmpeg | 音声抽出・変換 | `which ffmpeg`（home-manager 管理） |
-| whisper-cpp | 録音の文字起こし | `which whisper-cli`（home-manager 管理） |
-| sherpa-onnx / sounddevice | ライブ字幕 | スクリプト用 Python に同梱（home-manager 管理） |
+| sherpa-onnx / sounddevice | 文字起こし / ライブ字幕の収音 | スクリプト用 Python に同梱（home-manager 管理） |
 | claude (CLI) | 議事録生成 | `which claude`（別管理・ambient） |
 
 ### モデルについて
@@ -59,45 +58,35 @@ OBS の2トラック録音(§2)を録音元にすることもできるが、`mtg
 
 | モデル | 置き場所 | 用途 |
 |--------|----------|------|
-| **whisper large-v3-turbo q4_k** (約450MB) | `~/.cache/whisper-cpp/models/` | `mtg-minutes` の文字起こし |
-| **silero VAD** (ggml, 約0.9MB) | 同上 | `mtg-minutes` が発話区間の切り出しに使う(下記) |
-| **Kanaria v1.0** (RNN-T int8, 約290MB) | `~/.cache/mtg-minutes/models/kanaria/` | ライブ字幕(`mtg` / `mtg-live` / `mtg-self` / `voice-in`) |
-| **silero VAD** (onnx) | `~/.cache/mtg-minutes/models/` | ライブ字幕の発話区切り |
+| **Kanaria v1.0** (RNN-T int8, 約290MB) | `~/.cache/mtg-minutes/models/kanaria/` | 文字起こし全般 |
+| **silero VAD** (onnx) | `~/.cache/mtg-minutes/models/` | 発話の区切り |
 
-### 録音の文字起こしを q4_k にしている理由
+### 録音の文字起こしの実測
 
-配布されている fp16 の turbo を nix のビルド時に `whisper-quantize` で q4_k に落としている
-(q4_k は配布が無いため)。会議1件(28分×2トラック、M3)での実測:
+会議2件(M3、`mtg-minutes --no-minutes --no-logseq`):
 
-| 量子化 | ピークメモリ | fp16 との文字差 自分 / 相手 | 読んだ印象 |
-|---|---|---|---|
-| fp16 | 2.0 GB | - | 基準 |
-| q8_0 | 1.3 GB | 3.1% / 4.9% | fp16 と同等(この差が揺らぎの下限) |
-| q5_k | 1.0 GB | 2.6% / 7.6% | 同等 |
-| **q4_k** | **0.9 GB** | 4.0% / 7.7% | 同等 |
-| q4_0 | 0.9 GB | 8.8% / 9.0% | 固有名詞を崩す(「TGリップハブ」) |
-| q3_k | 0.8 GB | 17% / 23% | 誤変換が目に見えて増える |
-| q2_k | 0.7 GB | 99% | 壊れる |
-
-処理時間はどれも fp16 と同程度(28分で 1〜2 分)。ピークのうち約 450MB は重み以外
-(計算バッファ・Metal)なので、q4_k より下げても縮み方は小さい。
-
-### 録音からの文字起こしで VAD と正規化を使う理由
-
-`whisper-cli` に「長い無音 + まばらで小さい発話」をそのまま渡すと、発話を拾えず
-幻聴(「ご視聴ありがとうございました」の連発)を返す。特にマイクのモニタ経路は
-録音レベルが低くなりがちで、実機では自分側が -48dB だった。
-
-そこで `mtg-minutes` は抽出時に **loudnorm でラウドネス正規化**し、
-文字起こしに **`--vad`(silero)と `-sns`** を渡す。
-
-実機の同一録音での比較:
-
-| | 自分 | 相手 |
+| 録音 | 処理時間 | ピークメモリ |
 |---|---|---|
-| 対処前 | 8行(全て幻聴) | 19行 |
-| 対処後 | 30行(実内容) | 124行 |
-| ライブ字幕(参考) | 41行 | 34行 |
+| 43分 × 2トラック | 約 2 分 30 秒 | 1.05 GB |
+| 29分 × 2トラック | 約 1 分 50 秒 | 0.8 GB |
+
+以前の whisper turbo(q4_k)と同じ録音を比べると、whisper の文字のうち 86〜92% が
+一致し、そこから作った議事録の内容もほぼ同じだった。Kanaria が劣るのは固有名詞・
+専門用語・英字の略語(「ウォーターフォール」→「ウォーターホール」、`AI` → `ai`)と
+数字。
+
+**小数点はほぼ必ず落ちる**。「三点八億円」が「三十八億円」、「二点五倍」が
+「二十五倍」になる(合成音声で 12 回中 11 回。探索方法や blank penalty を変えても
+同じ。whisper と ReazonSpeech は落とさない)。議事録のプロンプトで桁の怪しい数値に
+「要確認」を付けさせているが、文字起こしからは元の値が分からないので、金額や比率は
+元資料と突き合わせること。
+
+### 録音からの文字起こしで正規化を使う理由
+
+マイクのモニタ経路は録音レベルが低くなりがちで、実機では自分側が -48dB だった。
+そのままだと VAD が発話を拾えないので、`mtg-minutes` は抽出時に
+**loudnorm でラウドネス正規化**する。発話の区切りはライブ字幕と同じ silero VAD だが、
+急がないぶん長めに区切る(無音 0.6 秒、最長 25 秒)。
 
 ## 2. OBS の設定(初回のみ・GUI操作)
 
@@ -159,7 +148,7 @@ mtg-minutes RECORDING.mkv --self-track 1 --other-track 0
 ## 4. インストール(PATHに通す)
 
 home-manager で管理する。`shared/programs/mtg-minutes.nix` が `bin/*` を nix パッケージ化し、
-`ffmpeg` / `whisper-cpp`(whisper-cli)を runtimeInputs として固定し、ライブ字幕用の
+`ffmpeg` を runtimeInputs として固定し、文字起こし用の
 `sherpa-onnx` / `sounddevice` はスクリプトの Python 環境に入れる。
 r-shibuya プロファイルの imports に組み込み済みなので、switch すれば
 `mtg` / `mtg-rec` / `mtg-live` / `mtg-self` / `mtg-minutes` が PATH に入る。
@@ -192,7 +181,7 @@ programs.mtg-minutes = {
 ```
 
 書ける主なキー(未指定はスクリプト DEFAULTS が適用):
-`model` / `whisper_bin` / `language` / `self_label` / `other_label` /
+`self_label` / `other_label` /
 `logseq_page_prefix` / `output_dir` / `attach_audio` /
 `audio_bitrate` / `nextcloud_url_cmd` / `nextcloud_user_cmd` /
 `nextcloud_password_cmd`。
@@ -260,7 +249,7 @@ mtg --list                   # デバイス一覧(録音用 / 字幕用の両方
 mtg-minutes --transcript ~/Documents/mtg-minutes/live/live_20260731_100000.txt --title "会議名"
 ```
 
-`mtg --minutes` は録音があればそちら(バッチ文字起こしなので高精度)を使い、
+`mtg --minutes` は録音があればそちら(正規化したうえで長めに区切るので、字幕より文脈が効く)を使い、
 録音が無い/空なら自動でライブ字幕ログにフォールバックする。
 
 ### エンジン
@@ -286,14 +275,6 @@ whisper-stream と比べて(M3・同じ会議音声での実測):
 | ピークメモリ | 390〜590 MB | 550〜780 MB |
 
 差の多くは、ReazonSpeech が発話の頭や途中を落としていた分。
-
-**Kanaria は小数点を落とす**。「三点八億円」が「三十八億円」、「二点五倍」が
-「二十五倍」になる(合成音声で 12 回中 11 回。探索方法や blank penalty を変えても
-同じ)。字幕や `voice-in` の数字は桁を疑うこと。
-
-録音の文字起こしは whisper のまま。小数点のほか、固有名詞や専門用語でも whisper が
-勝る(「ウォーターフォール」→「ウォーターホール」)。英字の略語は小文字やカタカナに
-なる(`AI` → `ai`)。
 
 ### 停止まわり
 

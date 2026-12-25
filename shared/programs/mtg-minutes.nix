@@ -6,14 +6,14 @@ let
 
   # mtg / mtg-rec / mtg-live / mtg-self / mtg-minutes が呼ぶ外部コマンドを固定する。
   #   ffmpeg     … ffmpeg + ffprobe (録音・音声変換・トラック数判定)
-  #   whisper-cpp … whisper-cli (バッチ文字起こし)
   # claude CLI は別管理なので wrapProgram の --prefix で既存 PATH に委ねる。
-  runtimeInputs = with pkgs; [ ffmpeg whisper-cpp switchaudio-osx ];
+  runtimeInputs = with pkgs; [ ffmpeg switchaudio-osx ];
 
   # The python the scripts' shebangs point at. voice-in needs pyobjc because it
-  # types finalized text through CGEvent (Quartz); the live captions run
-  # sherpa-onnx in-process and capture through sounddevice (PortAudio). One
-  # interpreter for all of them beats having to remember which script has what.
+  # types finalized text through CGEvent (Quartz); transcription runs
+  # sherpa-onnx in-process, and the live captions capture through sounddevice
+  # (PortAudio). One interpreter for all of them beats having to remember which
+  # script has what.
   pythonForScripts = pkgs.python3.withPackages (ps: [
     ps.numpy ps.pyobjc-framework-Quartz ps.sherpa-onnx ps.sounddevice
   ]);
@@ -29,31 +29,8 @@ let
   # where the next switch leaves it pointing at something that no longer exists.
   voiceInBin = "/etc/profiles/per-user/${config.home.username}/bin/voice-in";
 
-  # バッチ文字起こし(mtg-minutes)のモデルを nix で固定取得する。
-  # スクリプトは config ではなく ~/.cache の各 ggml-*.bin を直接見る。
-  #
-  # turbo is quantized to q4_k at build time; upstream ships no q4_k. Going
-  # lower (q4_0, q3_k) garbled proper nouns on recorded meetings - README §1.
-  whisperModels = {
-    "ggml-large-v3-turbo-q4_k.bin" = pkgs.runCommand "ggml-large-v3-turbo-q4_k.bin" {
-      nativeBuildInputs = [ pkgs.whisper-cpp ];
-      src = pkgs.fetchurl {
-        url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin";
-        hash = "sha256-H8cPd0046xaZk6w5Huo1fvR8iHV+9y7llDh5t+jivGk=";
-      };
-    } ''
-      whisper-quantize $src $out q4_k
-    '';
-    # whisper-cli --vad 用の silero VAD モデル(約0.9MB)。長い無音を含む録音を
-    # そのまま渡すと whisper が幻聴を返すため、発話区間だけを切り出すのに使う。
-    "ggml-silero-v5.1.2.bin" = pkgs.fetchurl {
-      url = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v5.1.2.bin";
-      hash = "sha256-KZQNmNQrkfvQXOSJ8+z3xy8KQvAn5IdZGaKPtMBOos8=";
-    };
-  };
-
-  # Live captions (mtg / mtg-live / mtg-self / voice-in): Kanaria v1.0 through
-  # sherpa-onnx. Same revision as homelab's kanaria-stt.
+  # Every script that transcribes runs Kanaria v1.0 through sherpa-onnx. Same
+  # revision as homelab's kanaria-stt.
   kanaria =
     let
       rev = "3aa46a13011f357e7acb029e1ab0b4fa0986036a";
@@ -72,7 +49,7 @@ let
       (fetch "tokens.txt" "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254")
     ];
 
-  liveVadModel = pkgs.fetchurl {
+  vadModel = pkgs.fetchurl {
     url = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
     hash = "sha256-niRJ4Qh0ltjUyrqQfyPgvT942R+lUkebucI6wJy7H9Y=";
   };
@@ -281,12 +258,9 @@ in
 
     # 各スクリプトが見る既定パスにモデルを symlink する。
     # 注意: 同パスに手動DL済みの実ファイルがあると switch が衝突する。先に削除すること。
-    home.file = lib.mapAttrs'
-      (name: drv: lib.nameValuePair ".cache/whisper-cpp/models/${name}" { source = drv; })
-      whisperModels
-    // {
+    home.file = {
       ".cache/mtg-minutes/models/kanaria".source = kanaria;
-      ".cache/mtg-minutes/models/silero_vad.onnx".source = liveVadModel;
+      ".cache/mtg-minutes/models/silero_vad.onnx".source = vadModel;
     };
 
     programs.karabiner = lib.mkIf cfg.voiceIn.karabiner.enable {
