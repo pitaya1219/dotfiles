@@ -37,11 +37,11 @@ VAD_WINDOW = 512
 LIVE_MIN_SILENCE_SEC = 0.35
 LIVE_MAX_SPEECH_SEC = 12.0
 LIVE_VAD_THOLD = 0.5
-# A recording has no caption to hurry for, so utterances are cut longer: more
-# context per decode. Kanaria takes at most 60s, and the VAD can overrun its cap
-# by a few seconds.
+# A recording has no caption to hurry for, so it waits out longer pauses: more
+# context per decode. Peak memory grows with the longest utterance, so the cap
+# stays short.
 BATCH_MIN_SILENCE_SEC = 0.6
-BATCH_MAX_SPEECH_SEC = 25.0
+BATCH_MAX_SPEECH_SEC = 12.0
 ASR_THREADS = 4
 # What Kanaria's reference code does to an utterance before the filterbank;
 # sherpa-onnx does none of it.
@@ -402,12 +402,12 @@ def _drain(recognizer, vad):
             yield start, text
 
 
-def transcribe_samples(samples):
-    """Recognize a whole 16kHz mono recording, yielding (start seconds, text)."""
+def transcribe_windows(windows):
+    """Recognize 16kHz mono audio given as VAD_WINDOW-sized blocks, yielding (start seconds, text)."""
     recognizer = load_recognizer()
     vad = _build_vad(LIVE_VAD_THOLD, BATCH_MIN_SILENCE_SEC, BATCH_MAX_SPEECH_SEC)
-    for i in range(0, len(samples) - VAD_WINDOW + 1, VAD_WINDOW):
-        vad.accept_waveform(samples[i:i + VAD_WINDOW])
+    for window in windows:
+        vad.accept_waveform(window)
         for start, text in _drain(recognizer, vad):
             yield start / SAMPLE_RATE, text
     vad.flush()

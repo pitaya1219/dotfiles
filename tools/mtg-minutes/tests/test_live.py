@@ -131,7 +131,7 @@ def main():
     keep = mtgcommon.load_recognizer, mtgcommon._build_vad
     mtgcommon.load_recognizer = FakeRecognizer
     mtgcommon._build_vad = lambda *a: FakeVad(3)
-    batch = list(mtgcommon.transcribe_samples(np.zeros(W * 4 + 10, dtype=np.float32)))
+    batch = list(mtgcommon.transcribe_windows([np.zeros(W, dtype=np.float32)] * 4))
     mtgcommon.load_recognizer, mtgcommon._build_vad = keep
     ok &= check(batch == [(0.0, "発話1"), (3 * W / mtgcommon.SAMPLE_RATE, "発話2")],
                 "録音の文字起こしは開始秒と本文を返し、末尾の発話も落とさない")

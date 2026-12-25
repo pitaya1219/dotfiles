@@ -30,8 +30,8 @@ import wave
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
-from mtgcommon import (ASR_DIR, CONFIG_FILE, SIDES, TEAM_PROJECTS, VAD_MODEL, die, info,  # noqa: E402
-                       page_tags, team_title, transcribe_samples, warn)
+from mtgcommon import (ASR_DIR, CONFIG_FILE, SIDES, TEAM_PROJECTS, VAD_MODEL, VAD_WINDOW, die,  # noqa: E402
+                       info, page_tags, team_title, transcribe_windows, warn)
 import nextcloud  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -120,15 +120,22 @@ def extract_track(src, track_index, dst, normalize=True):
     run(cmd, capture_output=True)
 
 
-def transcribe(wav):
-    """WAV(16kHz mono)を文字起こしし、segments のリスト [{from, text}] を返す"""
+def read_windows(wav):
+    """WAV(16kHz mono)を VAD_WINDOW サンプルずつ読む。端数は捨てる"""
     import numpy as np
 
     with wave.open(str(wav)) as w:
-        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
-    samples = pcm.astype(np.float32) / 32768
+        while True:
+            pcm = np.frombuffer(w.readframes(VAD_WINDOW), dtype=np.int16)
+            if len(pcm) < VAD_WINDOW:
+                return
+            yield pcm.astype(np.float32) / 32768
+
+
+def transcribe(wav):
+    """WAV(16kHz mono)を文字起こしし、segments のリスト [{from, text}] を返す"""
     return [{"from": int(start * 1000), "text": text}
-            for start, text in transcribe_samples(samples)]
+            for start, text in transcribe_windows(read_windows(wav))]
 
 
 # ---------------------------------------------------------------------------
