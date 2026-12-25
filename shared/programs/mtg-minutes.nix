@@ -30,7 +30,7 @@ let
   voiceInBin = "/etc/profiles/per-user/${config.home.username}/bin/voice-in";
 
   # Every script that transcribes runs Kanaria v1.0 through sherpa-onnx. Same
-  # revision as homelab's kanaria-stt.
+  # revision as homelab's kanaria-stt, with the encoder quantized to 4 bits here.
   kanaria =
     let
       rev = "3aa46a13011f357e7acb029e1ab0b4fa0986036a";
@@ -41,9 +41,15 @@ let
           inherit sha256;
         };
       };
+      quantizerPython = pkgs.python3.withPackages (ps: [ ps.onnx ps.onnxruntime ps.onnx-ir ps.sympy ]);
+      encoder = pkgs.runCommand "kanaria-encoder.q4.onnx" { nativeBuildInputs = [ quantizerPython ]; } ''
+        python3 ${../../tools/mtg-minutes/quantize-encoder.py} ${
+          (fetch "encoder.onnx" "423067bc6402049ef88d61e3131940fc4024e103fd23491db249660bda2d5364").path
+        } $out
+      '';
     in
     pkgs.linkFarm "kanaria-v1.0" [
-      (fetch "encoder.q8.onnx" "462b7554baad4a64ec9272cfe5126904c296c5be7e6ca6ada9aa4709d33af115")
+      { name = "encoder.q4.onnx"; path = encoder; }
       (fetch "decoder.onnx" "c707b1ec5a984187731492ffe7fdcf71d07c3100d00994df95407dd0814b456b")
       (fetch "joiner.onnx" "d5adbd7cc44de800307c89b55dfc3f6aa7888b071c553e367618c563d5f9071e")
       (fetch "tokens.txt" "591d1ef10411dda0bda1d01c3d7f17d3e6b9bdf4127b617186fae724fd1ba254")

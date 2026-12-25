@@ -23,7 +23,7 @@ from pathlib import Path
 
 CONFIG_FILE = Path.home() / ".config/mtg-minutes/config.json"
 
-# Live captions and mtg-minutes both run Kanaria v1.0 (RNN-T, int8 encoder)
+# Live captions and mtg-minutes both run Kanaria v1.0 (RNN-T, 4-bit encoder)
 # through sherpa-onnx, in the calling process. nix places the files; see
 # shared/programs/mtg-minutes.nix.
 MODEL_DIR = Path.home() / ".cache/mtg-minutes/models"
@@ -340,7 +340,7 @@ def load_recognizer():
             import sherpa_onnx
 
             _recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
-                encoder=str(ASR_DIR / "encoder.q8.onnx"),
+                encoder=str(ASR_DIR / "encoder.q4.onnx"),
                 decoder=str(ASR_DIR / "decoder.onnx"),
                 joiner=str(ASR_DIR / "joiner.onnx"),
                 tokens=str(ASR_DIR / "tokens.txt"),
