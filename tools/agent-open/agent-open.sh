@@ -19,7 +19,7 @@
 # single launcher handle any row the picker returns:
 #
 #   1 display  the preformatted list line: agent, last activity, project, title
-#   2 agent    claude | vibe — also the binary that gets resumed
+#   2 agent    claude | vibe | pi — also the binary that gets resumed
 #   3 id       resume argument for that agent
 #   4 cwd      working directory the session ran in
 #   5 log      transcript path, read by the preview
@@ -51,9 +51,8 @@ TAB=$'\t'
 HOST_LABEL=""
 
 # What `--new` offers, in the order the picker lists them, which is also the
-# order of how often they get picked. Only claude and vibe keep the session
-# logs the resume half reads, so opencode appears here and nowhere else.
-NEW_AGENTS=(claude vibe opencode)
+# order of how often they get picked.
+NEW_AGENTS=(claude vibe pi)
 
 # A popup closes the moment its command exits, so an error written on the way
 # out is never seen. Hold the window open until a key is pressed whenever there
@@ -198,11 +197,46 @@ source_vibe() {
   done
 }
 
+# The first message typed into a pi session, read from its log slurped as an
+# array.
+PI_FIRST_PROMPT_JQ='
+  def first_prompt:
+    [.[]
+     | select(.type == "message" and .message.role == "user")
+     | .message.content
+     | if type == "string" then .
+       elif type == "array" then (map(select(.type == "text") | .text) | join(" "))
+       else "" end
+     | gsub("\\s+"; " ") | ltrimstr(" ")]
+    | map(select(. != "")) | first // "";
+'
+
+# pi names a log <timestamp>_<session id>.jsonl and opens it with a header that
+# carries the working directory.
+source_pi() {
+  local dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/sessions"
+  [ -d "$dir" ] || return 0
+  local f id cwd title
+  # shellcheck disable=SC2012
+  { ls -t "$dir"/*/*.jsonl 2>/dev/null || true; } | head -n "$LIMIT" | while IFS= read -r f; do
+    id=$(basename "$f" .jsonl)
+    id="${id#*_}"
+    IFS="$TAB" read -r cwd title <<<"$(
+      head -n 80 "$f" | jq -rs "$PI_FIRST_PROMPT_JQ"'
+        [(.[0].cwd // ""), first_prompt] | @tsv
+      ' 2>/dev/null
+    )"
+    [ -n "$cwd" ] && [ -d "$cwd" ] || continue
+    row pi "$(mtime_of "$f")" "$(basename "$cwd")" "$title" "$id" "$cwd" "$f"
+  done
+}
+
 source_local() {
   case "$1" in
     claude) source_claude ;;
     vibe)   source_vibe ;;
-    *)      source_claude; source_vibe ;;
+    pi)     source_pi ;;
+    *)      source_claude; source_vibe; source_pi ;;
   esac
 }
 
@@ -421,6 +455,18 @@ preview() {
       tail -n 200 "$log" | jq -r '
         select((.role == "user" or .role == "assistant") and .injected != true)
         | (.content | if type == "string" then . else tostring end) as $text
+        | select($text != "")
+        | "\(.role | ascii_upcase): \($text)"
+      ' 2>/dev/null | tail -n 20
+      ;;
+    pi)
+      tail -n 200 "$log" | jq -r '
+        select(.type == "message") | .message
+        | select(.role == "user" or .role == "assistant")
+        | (.content
+           | if type == "string" then .
+             elif type == "array" then (map(select(.type == "text") | .text) | join(" "))
+             else "" end) as $text
         | select($text != "")
         | "\(.role | ascii_upcase): \($text)"
       ' 2>/dev/null | tail -n 20
@@ -661,8 +707,10 @@ invoking_workspace() {
 # pane in `direnv exec` (see shared/programs/herdr.nix), so the shell this
 # command lands in has the environment before it reads the first keystroke.
 resume_command() {
-  local agent="$1" id="$2" flags="$3"
-  printf '%s --resume %s%s' "$agent" "$id" "$flags"
+  local agent="$1" id="$2" flags="$3" option="--resume"
+  # pi's --resume takes no id; it opens a picker.
+  [ "$agent" = pi ] && option="--session"
+  printf '%s %s %s%s' "$agent" "$option" "$id" "$flags"
 }
 
 # ------------------------------------------------------------------ shelf ---
@@ -676,12 +724,13 @@ resume_command() {
 # One JSON file per session, so the hooks of sessions running side by side
 # never write to the same file:
 #
-#   agent            claude | vibe
+#   agent            claude | vibe | pi
 #   id               resume argument for that agent: the full session id for
-#                    claude, the 8-character prefix for vibe
+#                    claude and pi, the 8-character prefix for vibe
 #   cwd              directory the session runs in — where it is resumed
 #   title            the closest thing to a description of the task: claude's
-#                    own terminal title, vibe's session title
+#                    own terminal title, vibe's session title, pi's first
+#                    message
 #   tab_label        herdr tab label, restored on resume
 #   workspace_id     herdr workspace id; only valid while that server lives
 #   workspace_label  herdr workspace label, the fallback once the id is stale
@@ -690,7 +739,8 @@ resume_command() {
 SHELF_DIR="${AGENT_SHELF_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/agent-shelf}"
 
 # herdr holds the session behind a pane only for agents it accepts session
-# reports from, which is Claude Code. Vibe's report is dropped (see
+# reports from: Claude Code by id, and pi by the path of its log, whose name
+# ends in the id. Vibe's report is dropped (see
 # scripts/herdr-agent-report.py), so its session is read from the $session
 # token that script also sets: the first 8 characters of the id, which is
 # exactly what `vibe --resume` takes (see source_vibe). The token is empty
@@ -704,6 +754,8 @@ SHELF_SESSION_JQ='
       ["claude", .agent_session.value]
     elif .agent == "vibe" and (.tokens.session // "") != "" then
       ["vibe", .tokens.session]
+    elif .agent == "pi" and (.agent_session.value // "") != "" then
+      ["pi", (.agent_session.value | sub("^.*[/_]"; "") | sub("\\.jsonl$"; ""))]
     else empty end;
 '
 
@@ -718,6 +770,10 @@ vibe_session_dir() {
   # shellcheck disable=SC2012  # ls -t is the portable way to order by mtime
   { ls -dt "${VIBE_HOME:-$HOME/.vibe}"/logs/session/session_*_"$1" \
       "$HOME"/agent-sessions/*/.vibe/logs/session/session_*_"$1" 2>/dev/null || true; } | head -1
+}
+
+pi_log() {
+  { ls "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"/sessions/*/*_"$1".jsonl 2>/dev/null || true; } | head -1
 }
 
 # Claude Code titles its terminal after the task once it has summarised one,
@@ -744,6 +800,11 @@ shelf_title() {
         { jq -r 'select(.role == "user" and .injected != true)
                   | .content | if type == "string" then . else tostring end' \
             "$dir/messages.jsonl" 2>/dev/null || true; } | head -1
+      ;;
+    pi)
+      log=$(pi_log "$id")
+      [ -n "$log" ] || return 0
+      head -n 80 "$log" | jq -rs "$PI_FIRST_PROMPT_JQ"' first_prompt' 2>/dev/null || true
       ;;
   esac
 }
@@ -807,7 +868,7 @@ cmd_shelve() {
   pane=$(herdr pane get "$pane_id" 2>&1) || die "herdr pane get failed: $pane"
   session=$(shelf_session_of "$pane")
   if [ -z "$session" ]; then
-    shelf_notify "Not shelved" "No resumable Claude Code or Vibe session in this pane yet"
+    shelf_notify "Not shelved" "No resumable Claude Code, Vibe or pi session in this pane yet"
     return 0
   fi
   IFS="$TAB" read -r agent id <<<"$session"
@@ -819,7 +880,7 @@ cmd_shelve() {
 
 # Called from the agent's turn-end hook, named by $1, with the hook payload on
 # stdin. Every session runs it on every turn, so anything not on the shelf
-# leaves before the first herdr call. Both agents hand over the full session
+# leaves before the first herdr call. Every agent hands over the full session
 # id; vibe's entry is keyed by its first 8 characters (see SHELF_SESSION_JQ).
 cmd_shelf_refresh() {
   local agent="${1:-claude}" payload id pane
@@ -896,6 +957,7 @@ shelf_preview() {
   case "$agent" in
     claude) log=$({ ls "$HOME"/.claude/projects/*/"$id".jsonl 2>/dev/null || true; } | head -1) ;;
     vibe)   log="$(vibe_session_dir "$id")/messages.jsonl" ;;
+    pi)     log=$(pi_log "$id") ;;
     *)      log="" ;;
   esac
   preview "$agent" "$id" "$cwd" "$log" ""
@@ -1015,7 +1077,7 @@ case "${1:-}" in
     REMOTE="yes"
     while [ $# -gt 0 ]; do
       case "$1" in
-        claude|vibe|all) SOURCE="$1"; shift ;;
+        claude|vibe|pi|all) SOURCE="$1"; shift ;;
         # Only ever set by the far end of an ssh from another host's picker,
         # to label the rows with the host they were read on.
         --host)          HOST_LABEL="${2:-}"; shift 2 ;;
@@ -1036,10 +1098,11 @@ selection=$(
     --with-nth=1 \
     --no-hscroll \
     --prompt='resume > ' \
-    --header=$'enter: resume  ctrl-a: auto-approve  ctrl-p: plan mode  ctrl-u: smart-approve (vibe)\nctrl-l: claude only  ctrl-v: vibe only  ctrl-o: both  ctrl-s: this host only' \
+    --header=$'enter: resume  ctrl-a: auto-approve  ctrl-p: plan mode  ctrl-u: smart-approve (vibe)\nctrl-l: claude only  ctrl-v: vibe only  ctrl-t: pi only  ctrl-o: all  ctrl-s: this host only' \
     --expect=ctrl-a,ctrl-p,ctrl-u \
     --bind="ctrl-l:reload($reenter --source claude)" \
     --bind="ctrl-v:reload($reenter --source vibe)" \
+    --bind="ctrl-t:reload($reenter --source pi)" \
     --bind="ctrl-o:reload($reenter --source all)" \
     --bind="ctrl-s:reload($reenter --source all --no-remote)" \
     --preview="$reenter --preview {2} {3} {4} {5} {6}" \

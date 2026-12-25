@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "gitea": {
+      "command": "gitea-mcp",
+      "env": {
+        "GITEA_HOST": "${GITEA_HOST}",
+        "GITEA_ACCESS_TOKEN": "${GITEA_AI_BOT_TOKEN}"
+      },
+      "description": "Repositories, issues and pull requests on the homelab Gitea"
+    }
+  }
+}

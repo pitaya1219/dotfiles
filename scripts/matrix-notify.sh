@@ -145,7 +145,7 @@ except Exception:
 
         # If session_id is still empty, try environment variables
         if [ -z "$SESSION_ID" ]; then
-            SESSION_ID=${VIBE_SESSION_ID:-${CLAUDE_SESSION_ID:-${OPENCODE_SESSION_ID:-}}}
+            SESSION_ID=${VIBE_SESSION_ID:-${CLAUDE_SESSION_ID:-${PI_SESSION_ID:-}}}
         fi
 
         # If still empty, try directory name
@@ -222,7 +222,7 @@ if [ "$HOOK_MODE" = false ]; then
 
     # Auto-detect if not provided
     # Use ${VAR:-} to avoid unbound variable errors with set -u
-    SESSION_ID=${SESSION_ID:-${VIBE_SESSION_ID:-${CLAUDE_SESSION_ID:-${OPENCODE_SESSION_ID:-}}}}
+    SESSION_ID=${SESSION_ID:-${VIBE_SESSION_ID:-${CLAUDE_SESSION_ID:-${PI_SESSION_ID:-}}}}
 
     # Try to detect from session directory name if still empty
     if [ -z "$SESSION_ID" ]; then
@@ -243,8 +243,8 @@ if [ "$HOOK_MODE" = false ]; then
             AGENT_TYPE="mistral-vibe"
         elif [ -n "${CLAUDE_SESSION_ID:-}" ]; then
             AGENT_TYPE="claude-code"
-        elif [ -n "${OPENCODE_SESSION_ID:-}" ]; then
-            AGENT_TYPE="opencode"
+        elif [ -n "${PI_SESSION_ID:-}" ]; then
+            AGENT_TYPE="pi"
         else
             AGENT_TYPE="ai-agent"
         fi
@@ -288,7 +288,7 @@ fi
 case "$AGENT_TYPE" in
     claude-code)  SHORT_TYPE="claude" ;;
     mistral-vibe) SHORT_TYPE="vibe" ;;
-    opencode)     SHORT_TYPE="opencode" ;;
+    pi)           SHORT_TYPE="pi" ;;
     *)            SHORT_TYPE="agent" ;;
 esac
 SESSION_LABEL="${SHORT_TYPE}-${SESSION_ID:0:8}"

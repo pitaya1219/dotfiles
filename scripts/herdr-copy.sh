@@ -5,11 +5,11 @@
 # registers do the work; scripts/herdr-copy.lua writes the yank to the
 # register file that scripts/herdr-paste.py reads back.
 #
-# For an agent pane the history does not come from the scrollback. Claude Code
-# and Vibe both draw on the alternate screen, which keeps every line inside the
+# For an agent pane the history does not come from the scrollback. Claude Code,
+# Vibe and pi draw on the alternate screen, which keeps every line inside the
 # process and leaves herdr with nothing to scroll, so scripts/agent-transcript.py
 # reads the agent's own session log instead. It exits non-zero for anything it
-# cannot resolve — a shell pane, opencode, an agent whose session id has not
+# cannot resolve — a shell pane, an agent whose session id has not
 # been reported yet — and then the scrollback is still the best available
 # source.
 #

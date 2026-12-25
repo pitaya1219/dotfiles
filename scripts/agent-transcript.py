@@ -2,7 +2,7 @@
 # Renders a coding agent's own session log as plain text, so scripts/herdr-copy.sh
 # has something to open when the pane's scrollback is empty.
 #
-# Claude Code's fullscreen renderer and Vibe's TUI both draw on the alternate
+# Claude Code's fullscreen renderer, Vibe's TUI and pi's all draw on the alternate
 # screen and keep their scrollback virtualized inside the process, so no line
 # ever reaches the host terminal: `herdr pane read` on an agent pane returns
 # exactly the visible rows and nothing more, whatever --lines asks for. The
@@ -13,16 +13,9 @@
 # Consumed by:
 #   - scripts/herdr-copy.sh (prefix+y), which falls back to `herdr pane read`
 #     whenever this exits non-zero — shell panes, agents without a resolvable
-#     session, opencode.
+#     session.
 #
-# opencode is deliberately not handled. Its transcript lives in SQLite
-# (~/.local/share/opencode/opencode-stable.db, tables session/message/part) and
-# is perfectly readable, but herdr reports neither tokens.session nor
-# agent_session for an opencode pane, so there is no reliable pane -> session
-# link to hang an adapter off; matching on session.directory alone picks the
-# wrong row as soon as two opencode panes share a directory.
-#
-# Usage: agent-transcript.py [--pane ID] [--agent claude|vibe] [--session ID]
+# Usage: agent-transcript.py [--pane ID] [--agent claude|vibe|pi] [--session ID]
 
 import argparse
 import json
@@ -310,12 +303,63 @@ def render_vibe(path: Path) -> list[str]:
     return out
 
 
+# --- pi ----------------------------------------------------------------------
+
+
+def pi_log(session: str) -> Path:
+    # herdr's pi integration reports the session file rather than an id.
+    if session.endswith(".jsonl"):
+        path = Path(session)
+        if not path.is_file():
+            die(f"no pi transcript at {session}")
+        return path
+    root = Path(os.environ.get("PI_CODING_AGENT_DIR") or (Path.home() / ".pi/agent"))
+    found = newest(root.glob(f"sessions/*/*_{session}*.jsonl"))
+    if found is None:
+        die(f"no pi transcript under {root}/sessions matching {session}*")
+    return found
+
+
+def render_pi(path: Path) -> list[str]:
+    out: list[str] = []
+    for record in records(path):
+        message = record.get("message")
+        if record.get("type") != "message" or not isinstance(message, dict):
+            continue
+        role = message.get("role", "")
+        # The system message carries the whole prompt and tool loadout.
+        if role == "system":
+            continue
+        timestamp = record.get("timestamp", "")
+        content = message.get("content")
+
+        if role == "toolResult":
+            failed = " (error)" if message.get("isError") else ""
+            emit(out, f"result {message.get('toolName', '')}{failed}", flatten(content))
+            continue
+        if isinstance(content, str):
+            emit(out, stamped(role, timestamp), content)
+            continue
+        for block in content or []:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text":
+                emit(out, stamped(role, timestamp), block.get("text", ""))
+            elif kind == "thinking" and block.get("thinking"):
+                emit(out, stamped("thinking", timestamp), block["thinking"])
+            elif kind == "toolCall":
+                emit(out, f"tool {block.get('name', '?')}", fields_text(block.get("arguments") or {}))
+    return out
+
+
 # Keyed by the agent name herdr reports for a pane. Deriving --agent's choices
 # and resolve()'s guard from this table is what keeps a half-added adapter from
 # silently rendering one agent's log with another's renderer.
 ADAPTERS = {
     "claude": (claude_log, render_claude),
     "vibe": (vibe_log, render_vibe),
+    "pi": (pi_log, render_pi),
 }
 
 

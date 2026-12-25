@@ -205,6 +205,19 @@ in
     # pi-pitaya-token is on PATH for other clients too (homelab's eval suite).
     home.packages = [ pkgs.pi-coding-agent ] ++ lib.optionals cfg.pitaya.enable [ pitayaToken pitayaLogin ];
 
+    home.file.".pi/agent/AGENTS.md".source = ./agent/conventions.md;
+    home.file.".pi/agent/prompts/git-commit.md".source = ./agent/commands/git/commit.md;
+    home.file.".pi/agent/prompts/git-create-pr.md".source = ./agent/commands/git/create-pr.md;
+    home.file.".pi/agent/extensions/dotfiles.ts".source = ../../tools/pi/dotfiles.ts;
+
+    # Reports pi's state and session to herdr. herdr writes the extension
+    # itself, so it stays in step with the herdr on PATH.
+    home.activation.installHerdrPi = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      run mkdir -p "${agentDir}"
+      run --silence ${pkgs.herdr}/bin/herdr integration install pi ||
+        echo "herdr pi integration install failed, continuing"
+    '';
+
     home.file.".pi/agent/extensions/pitaya.ts" = lib.mkIf cfg.pitaya.enable { source = pitayaExtension; };
 
     home.activation.installPiModels = mergedConfig.activation {

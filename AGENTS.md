@@ -49,11 +49,11 @@ When working with Gitea repositories, use the `gitea` MCP tools for repository o
 
 **Gitea User Attribution:**
 - Claude Code operations are attributed to `claude-bot` user (uses `GITEA_CLAUDE_BOT_TOKEN`)
-- OpenCode operations are attributed to `ai-bot` user (uses `GITEA_AI_BOT_TOKEN`)
+- pi operations in this repository (`.pi/mcp.json`) are attributed to `ai-bot` user (uses `GITEA_AI_BOT_TOKEN`)
 - Both require `GITEA_HOST` environment variable
 
 ### Development Tools
-- **AI Coding**: OpenCode (primary), Claude Code
+- **AI Coding**: Claude Code, Vibe, pi
 - **Language Servers**: TypeScript, ESLint, Prettier, nixd
 - **Version Control**: Git with proton-pass credential helper
 - **Shell**: Bash with extensive customization
@@ -196,7 +196,7 @@ and the plists were still sitting in `LaunchAgents`.
 
 ### Key Packages
 - **Base**: gnused, tree, curl, ripgrep, age, passage, direnv, pipx, poetry
-- **AI**: opencode, claude-code, ollama
+- **AI**: claude-code, ollama
 - **Development**: nodejs, sqlite, duckdb, openssh
 - **Fonts**: daddy-time-mono, shure-tech-mono (Nerd Fonts)
 

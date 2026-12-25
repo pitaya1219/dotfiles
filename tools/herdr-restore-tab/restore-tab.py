@@ -4,8 +4,8 @@
 # herdr announces a closed tab by id alone (tab.closed carries no label, cwd or
 # layout), so `watch` keeps a copy of every open tab and moves it onto a stack
 # when its tab.closed arrives. `restore` pops the stack and rebuilds the tab:
-# label, split layout, each pane's cwd, and a `<agent> --resume <id>` typed into
-# panes that held a Claude Code or Vibe session. Running processes are not
+# label, split layout, each pane's cwd, and the agent's resume command typed into
+# panes that held a Claude Code, Vibe or pi session. Running processes are not
 # restored. Only tabs closed in the focused workspace are candidates.
 #
 # `watch` runs from the manifest's [[startup]] hook and ends when herdr's socket
@@ -76,6 +76,9 @@ def session_of(pane):
         return agent, pane["agent_session"]["value"]
     if agent == "vibe" and (pane.get("tokens") or {}).get("session"):
         return agent, pane["tokens"]["session"]
+    # herdr's pi integration reports the session file, which `pi --session` takes.
+    if agent == "pi" and (pane.get("agent_session") or {}).get("value"):
+        return agent, pane["agent_session"]["value"]
     return None
 
 
@@ -114,7 +117,17 @@ def vibe_session_cwd(session):
     return None
 
 
-SESSION_CWD = {"claude": claude_session_cwd, "vibe": vibe_session_cwd}
+def pi_session_cwd(session):
+    try:
+        with open(session) as handle:
+            return json.loads(handle.readline()).get("cwd")
+    except (OSError, ValueError):
+        return None
+
+
+SESSION_CWD = {"claude": claude_session_cwd, "vibe": vibe_session_cwd, "pi": pi_session_cwd}
+# pi's --resume takes no id; it opens a picker.
+RESUME_FLAG = {"claude": "--resume", "vibe": "--resume", "pi": "--session"}
 session_cwds = {}
 
 
@@ -322,7 +335,7 @@ def restore(sock_path):
     directory = state_dir(sock_path)
     log(directory, f"restored {entry.get('label')!r} into {focused}")
     for pane_id, resume in resumes(entry["root"], applied["root"]):
-        command = f"{resume['agent']} --resume {resume['session']}"
+        command = f"{resume['agent']} {RESUME_FLAG[resume['agent']]} {resume['session']}"
         if wait_for_idle_shell(sock_path, pane_id):
             call(sock_path, "pane.send_text", {"pane_id": pane_id, "text": command + "\n"})
             log(directory, f"{pane_id}: sent `{command}`")

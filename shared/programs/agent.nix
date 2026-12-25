@@ -85,7 +85,7 @@ in
       };
 
       # Cross-agent, cross-repository conventions. Each agent reaches this file
-      # its own way (see claude-code.nix, vibe.nix, opencode.nix); this is the
+      # its own way (see claude-code.nix, vibe.nix, pi.nix); this is the
       # only copy.
       ".agent/conventions.md".source = ./agent/conventions.md;
 

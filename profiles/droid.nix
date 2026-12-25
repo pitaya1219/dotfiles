@@ -77,7 +77,6 @@
           ((import ../lib/taskfile-overrides.nix { inherit lib pkgs; }).forProfile "droid")
           ../shared/programs/bash.nix
           ../shared/programs/claude-code.nix
-          ../shared/programs/opencode.nix
           ../shared/programs/vibe.nix
           ../shared/programs/shellm.nix
           ../shared/programs/pi.nix

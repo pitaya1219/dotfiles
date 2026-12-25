@@ -36,7 +36,6 @@
           ../shared/programs/logseq-view.nix
           ../shared/programs/rust.nix
           ../shared/programs/claude-code.nix
-          ../shared/programs/opencode.nix
           ../shared/programs/vibe.nix
           ../shared/programs/shellm.nix
           ../shared/programs/pi.nix

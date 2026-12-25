@@ -183,7 +183,7 @@ export GITEA_HOST="https://git.example.com"
 # Claude Code uses claude-bot user
 export GITEA_CLAUDE_BOT_TOKEN="your-claude-bot-token"
 
-# OpenCode uses ai-bot user
+# pi uses ai-bot user
 export GITEA_AI_BOT_TOKEN="your-ai-bot-token"
 ```
 

@@ -27,27 +27,6 @@ let
     overlays.nix-claude-code
     overlays.herdr
     overlays.fix-passage-platform-path
-
-    # Hydra does not cache opencode on aarch64-darwin (2.2.6 ended in "output
-    # size limit exceeded"), so its node_modules is fetched here, and bun
-    # rejects Netskope's re-signed certificates. It ignores NIX_SSL_CERT_FILE
-    # but reads NODE_EXTRA_CA_CERTS; nix.conf has sandbox = false, so the build
-    # can read the CA. It goes under env because the derivation sets
-    # __structuredAttrs, which keeps top-level attributes out of the builder's
-    # environment. Drop once Hydra serves opencode again.
-    #
-    # nixpkgs' darwin outputHash for 2.3.0 does not match what bun installs
-    # (the same hash on every rebuild); master had moved to 2.4.1 with a new
-    # hash. Keyed on the version so a nixpkgs update falls back to upstream's.
-    (final: prev: {
-      opencode = prev.opencode.overrideAttrs (old: {
-        node_modules = old.node_modules.overrideAttrs (nmOld: {
-          env = (nmOld.env or { }) // { NODE_EXTRA_CA_CERTS = netskopeCA; };
-        } // prev.lib.optionalAttrs (old.version == "2.3.0") {
-          outputHash = "sha256-CuiNzUinBZ4I9cFRynqvqZ0RLcRigWSd9HFviW+a+wU=";
-        });
-      });
-    })
   ];
 
   # Shared home-manager modules used by both mkHomeConfiguration and mkDarwinConfiguration
@@ -194,7 +173,6 @@ let
         ((import ../lib/taskfile-overrides.nix { inherit lib pkgs; }).forProfile "r-shibuya")
         ../shared/programs/bash.nix
         ../shared/programs/claude-code.nix
-        ../shared/programs/opencode.nix
         ../shared/programs/vibe.nix
         ../shared/programs/shellm.nix
         ../shared/programs/pi.nix
